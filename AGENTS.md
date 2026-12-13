@@ -60,6 +60,7 @@
 
 ## 项目既有约定
 
+- **下限恒等于开发基线。** [`compatibility.json`](./compatibility.json) 的 `minimumHost` 永远等于 `package.json` 里 `@deepseek-ai/dsh` 的开发版本；宿主出现破坏性更改时直接抬下限，不为旧宿主写运行时兼容分支。判据是 `pnpm verify` 的 compatibility 阶段（两者不相等即失败）。解释在 [compatibility.md](./docs/3-reference/compatibility.md)。
 - 用 DSH 生命周期 skill 之前先读 [`skills/README.md`](./skills/README.md)：项目副本优先于同名全局 skill，上游示例的版本结论不适用。
 - 交互式浏览器自动化用 Ego Lite 的 `ego-browser` skill，不用 `agent-browser`。
 - 用户已经授权的动作不重复确认。

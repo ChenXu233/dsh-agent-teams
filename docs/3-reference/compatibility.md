@@ -26,16 +26,18 @@
 
 | 工具 | 输出 | 含义 |
 | --- | --- | --- |
-| `pnpm verify` → compatibility 阶段 | 开发基线必须不低于下限；`engines.dsh` 必须恰好等于 `>=${minimumHost}`；peer 全为 `*` | 声明自洽 |
+| `pnpm verify` → compatibility 阶段 | 开发基线必须**等于**下限；`engines.dsh` 必须恰好等于 `>=${minimumHost}`；peer 全为 `*` | 声明自洽 |
 | `scripts/doctor.mjs` | `declared-floor` / `newer-than-floor` / `unsupported` | 给定路径解析到的宿主能否安装；后两者都不是失败 |
 | `pnpm check:upstream` | `blockedChannels` / `belowFloorChannels` / `declarationGap`，有差距时退出 1 | 已发布插件的声明是否拒装当前渠道；只读，不改声明、不安装、不发布 |
 | `pnpm verify` → harness 阶段 | 下限宿主在 Ubuntu 与 Windows 上都通过 `plugin-manager-install` | 下限这一版被实测过 |
 
-"下限已验证"与"这一版宿主被实测过"是两件事：高于下限的宿主默认可以安装，但只有 CI 真跑过的那一版有证据。
+"下限已验证"与"这一版宿主被实测过"是两件事：高于下限的宿主默认可以安装，但只有 CI 真跑过的那一版有证据。下限那一版就是开发基线，所以 CI 跑下限跑的就是插件每天开发、验证的那个宿主。
 
-## 抬高下限
+## 下限恒等于开发基线
 
-抬高下限是一次显式决定，不会因为 semver 落在宽范围内自动发生。一次改完：
+**下限（`minimumHost`）永远等于开发基线**（`package.json` 里 `@deepseek-ai/dsh` 的 devDependency）。两者不相等时 `pnpm verify` 的 compatibility 阶段直接失败，不存在"声明支持一段没跑过的版本走廊"。
+
+宿主出现破坏性更改时，**直接抬下限**，而不是写一层兼容旧宿主的运行时分支：旧宿主被安装器拒绝，比装上一个半坏的插件更容易解释。一次改完：
 
 1. 改 `compatibility.json` 的 `minimumHost`；
 2. 同时改开发依赖与 `pnpm.overrides`；

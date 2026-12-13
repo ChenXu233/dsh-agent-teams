@@ -82,7 +82,8 @@ test('the policy is one floor: later hosts need no policy edit and retired pinni
   assert.equal(generated.engines.dsh, '>=0.3.1')
   assert.deepEqual({ ...generated, engines: raisedPkg.engines }, raisedPkg, 'No peer, dependency baseline, scripts or other metadata changes')
   assert.deepEqual(generateHostPeers(generated, raised, raisedWorkspace), generated, 'Idempotent generation')
-  // A host above the floor is a valid development baseline without touching the policy.
+  // The floor IS the development baseline: a newer baseline without a matching floor is a
+  // declaration gap (the plugin would install on hosts its baseline never exercised).
   const newerBaseline = structuredClone(original)
   for (const name of Object.keys(newerBaseline.devDependencies)) {
     if (name === '@deepseek-ai/dsh' || name.startsWith('@deepseek-ai/dsh-')) newerBaseline.devDependencies[name] = '0.3.2'
@@ -91,7 +92,7 @@ test('the policy is one floor: later hosts need no policy edit and retired pinni
   for (const name of Object.keys(newerWorkspace.overrides)) {
     if (name.startsWith('@deepseek-ai/dsh')) newerWorkspace.overrides[name] = '0.3.2'
   }
-  assert.doesNotThrow(() => validatePackageCompatibility(newerBaseline, policy, newerWorkspace))
+  assert.throws(() => validatePackageCompatibility(newerBaseline, policy, newerWorkspace), /floor must equal the development host/)
   const missing = structuredClone(raisedPkg)
   delete missing.peerDependencies['@deepseek-ai/dsh-agent']
   assert.throws(() => generateHostPeers(missing, raised, raisedWorkspace), /Missing required/)

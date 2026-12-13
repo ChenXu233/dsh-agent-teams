@@ -32,7 +32,10 @@ test('stable latest accepts any host at or above the floor but never an alpha/be
   for (const name of Object.keys(alphaWorkspace.overrides)) {
     if (name.startsWith('@deepseek-ai/dsh')) alphaWorkspace.overrides[name] = '0.3.1-alpha.1'
   }
-  assert.throws(() => releaseMetadata(prereleaseBaseline, policy, alphaWorkspace), /alpha\/beta/)
+  // The floor follows that alpha baseline, so only the channel rule can reject it.
+  const alphaPolicy = { ...policy, minimumHost: '0.3.1-alpha.1' }
+  prereleaseBaseline.engines.dsh = `>=${alphaPolicy.minimumHost}`
+  assert.throws(() => releaseMetadata(prereleaseBaseline, alphaPolicy, alphaWorkspace), /alpha\/beta/)
 })
 
 for (const suffix of ['alpha', 'beta', 'rc']) {

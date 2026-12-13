@@ -44,8 +44,9 @@ export function compareHostVersions(left, right) {
 
 /**
  * The declared floor. This is the whole compatibility policy: hosts at or above it install, and later
- * hosts are assumed compatible instead of being enumerated. Removing a host from the support surface
- * means raising this one version, never editing a list.
+ * hosts are assumed compatible instead of being enumerated. The floor is always the development
+ * baseline: when DSH lands a breaking change, the baseline moves and the floor moves with it. There is
+ * no supported corridor between the two, so no compatibility layer for older hosts is written.
  */
 export function minimumHost(input = policy) {
   return input.minimumHost
@@ -130,10 +131,12 @@ export function validatePackageCompatibility(pkg, input = policy, workspace = wo
       throw new Error(`Missing required host peer declaration: ${name}`)
     }
   }
+  // The floor is the development baseline, never a corridor below it: a breaking DSH change
+  // raises both together instead of keeping an install surface no CI matrix exercises.
   const baseline = pkg.devDependencies?.['@deepseek-ai/dsh']
   const order = compareHostVersions(baseline, floor)
-  if (order === undefined || order < 0) {
-    throw new Error(`Development host must be one exact version at or above the floor ${floor}`)
+  if (order === undefined || order !== 0) {
+    throw new Error(`The floor must equal the development host ${baseline ?? '(missing)'}: raise minimumHost to it (docs/3-reference/compatibility.md)`)
   }
   for (const [name, version] of Object.entries(pkg.devDependencies ?? {})) {
     if (name === '@deepseek-ai/dsh' || name.startsWith('@deepseek-ai/dsh-')) {
