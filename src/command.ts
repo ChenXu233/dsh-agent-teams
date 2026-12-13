@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { PreStepDecision } from '@deepseek-ai/dsh-agent'
+import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type { CommandInvocation, CommandResult } from '@deepseek-ai/dsh-commands'
 import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { agentTeamsSource, observedSessionFormatVersion } from './harness-compat.ts'
@@ -122,7 +122,7 @@ export function registerAgentTeamsCommand(ctx: Context, getProfiles: () => Recor
 }
 
 export function installAgentTeamsGestureBoundary(ctx: Context, getProfiles: () => Record<string, TeamProfileConfig> = () => ({})): void {
-  ctx.on('agent/pre-step', async ({ agent, messages, signal }, next): Promise<PreStepDecision> => {
+  const listener = async ({ agent, messages, signal }: { agent: Agent; messages: readonly UserMessage[]; signal: AbortSignal }, next: () => Promise<PreStepDecision>): Promise<PreStepDecision> => {
     const decision = await next()
     if (decision.kind === 'reject') return decision
     // The live session header carries the format this host actually stores; the
@@ -141,5 +141,10 @@ export function installAgentTeamsGestureBoundary(ctx: Context, getProfiles: () =
       ? `AgentTeams profile "${invocation.profile}" does not exist. Available profiles: ${Object.keys(profiles).join(', ') || '(none)'}. Do not create a team.`
       : buildActivationDirective(invocation.goal, invocation.profile, resolveProfileTaskPlanning(matched?.[1]))
     return { kind: 'enter', messages: [...decision.messages, createUserMessage({ content: [{ type: 'text', text }], source: agentTeamsSource({ kind: 'agent-teams-command', ...invocation.goal === '' ? {} : { goal: invocation.goal }, ...invocation.profile === undefined ? {} : { profile: invocation.profile } }, observed) })] }
-  })
+  }
+  // Host 0.3 dispatches agent events through the agent's own scope, and a
+  // listener mounted beside it (the plugin context is a sibling, not an
+  // ancestor of that agent) is filtered out. The plugin reacts to every agent
+  // in the composition, so this listener opts out of the filter.
+  ctx.on('agent/pre-step', listener, { global: true })
 }

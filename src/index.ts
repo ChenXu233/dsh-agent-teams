@@ -414,7 +414,21 @@ export function apply(ctx: Context, config: Config): void {
     const rawWebServer = (ctx.get(WEB_SERVER_KEYS[0]) ?? ctx.get(WEB_SERVER_KEYS[1])) as WebRouteHost | undefined
     const workspaceRegistry = (ctx.get(WORKSPACE_KEYS[0]) ?? ctx.get(WORKSPACE_KEYS[1])) as WorkspaceRegistry | undefined
     if (rawWebServer === undefined || workspaceRegistry === undefined) return
-    const webServer = authenticatedWebRoutes(rawWebServer, () => ctx.get('connection') as BrowserRequestGate | undefined)
+    // 0.3 binds a service's methods to the context that read them, and `admit()`
+    // reaches for `connection.authentication` from that bound context. Resolve
+    // the gate on a context that declares both, otherwise the call throws
+    // "cannot get property \"connection.authentication\" without inject".
+    let gate: BrowserRequestGate | undefined
+    if (typeof (ctx as unknown as { inject?: unknown }).inject === 'function') {
+      ctx.inject(['connection', 'connection.authentication'], (connectionCtx) => {
+        gate = connectionCtx.get('connection') as BrowserRequestGate | undefined
+        return () => { gate = undefined }
+      })
+    } else {
+      // Test harnesses mount the plugin on a minimal context without Cordis inject.
+      gate = ctx.get('connection') as BrowserRequestGate | undefined
+    }
+    const webServer = authenticatedWebRoutes(rawWebServer, () => gate)
     webRegistered = true
 
     // Activity panel data route: the browser floater polls this for team

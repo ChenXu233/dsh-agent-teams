@@ -42,7 +42,7 @@ The fork is built out of the DSH features that already exist instead of patching
 
 ## Releases
 
-[v0.3.0](./release-notes/v0.3.0.md) is the stable release on npm `latest`, and it moves the plugin onto DeepSeek Harness 0.3. The floor is now `0.3.0-rc.1` ([compatibility.json](./compatibility.json)): a host below it is rejected by the installer. The previous stable is [v0.2.5](./release-notes/v0.2.5.md); v0.2.6 never carried the 0.3 declaration. See the [release notes](./release-notes/v0.3.0.md) for the known cold-wake issue on 0.3.
+[v0.3.0](./release-notes/v0.3.0.md) is the stable release on npm `latest`, and it moves the plugin onto DeepSeek Harness 0.3. The floor is now `0.3.0-rc.1` ([compatibility.json](./compatibility.json)): a host below it is rejected by the installer. The previous stable is [v0.2.5](./release-notes/v0.2.5.md); v0.2.6 never carried the 0.3 declaration. See the [release notes](./release-notes/v0.3.0.md) for what moved in this version.
 
 ## Why AgentTeams?
 

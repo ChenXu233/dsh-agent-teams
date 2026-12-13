@@ -168,13 +168,17 @@ class WebApprovalAdapter extends LlmAdapter {
     }
 }
 export const name = 'runtime-lab-web-approval';
-export const inject = ['llm', 'agents', 'sessions', 'webServer', 'connection', 'workspaceRegistry'];
+export const inject = ['llm', 'agents', 'sessions', 'webServer', 'connection', 'connection.authentication', 'workspaceRegistry'];
 export function apply(ctx) {
     ctx.llm.registerAdapter(['runtime-lab'], new WebApprovalAdapter());
     // The real browser auth service owns token exchange and cookie verification.
     // An index shell is sufficient; the product approval route remains untouched.
+    // 0.2.2 minted browser credentials through the service's index exchange;
+    // 0.3 keeps only the trust fence on the service and standardizes credential
+    // verification on `connection.authentication`.
+    const indexExchange = typeof ctx.connection.authorizeIndex === 'function';
     ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/', handler(req, res) {
-        if (!ctx.connection.authorizeIndex(req, res)) return;
+        if (indexExchange && !ctx.connection.authorizeIndex(req, res)) return;
         res.writeHead(200, { 'content-type': 'text/plain' });
         res.end('Web approval fixture');
     } }));
@@ -200,10 +204,25 @@ export function apply(ctx) {
         record({ event: 'web-staged-idle', sessionId: captain.id, status: captain.status, teamId: staged.id });
 
         const baseUrl = `http://127.0.0.1:${ctx.webServer.port}`;
-        const auth = await fetch(ctx.connection.authenticatedUrl(baseUrl), { redirect: 'manual', signal: AbortSignal.timeout(10000) });
-        assert.equal(auth.status, 303, 'The real browser token exchange must issue a cookie');
-        const cookie = auth.headers.get('set-cookie')?.split(';', 1)[0];
-        assert.ok(cookie, 'The real connection must mint a browser cookie');
+        let cookie;
+        if (typeof ctx.connection.authenticatedUrl === 'function') {
+            const auth = await fetch(ctx.connection.authenticatedUrl(baseUrl), { redirect: 'manual', signal: AbortSignal.timeout(10000) });
+            assert.equal(auth.status, 303, 'The real browser token exchange must issue a cookie');
+            cookie = auth.headers.get('set-cookie')?.split(';', 1)[0];
+            assert.ok(cookie, 'The real connection must mint a browser cookie');
+        } else {
+            assert.equal(typeof ctx.connection.authentication?.register, 'function', 'host must expose connection authentication');
+            const peer = ctx.connection.createPeer({ principal: { kind: 'owner' } });
+            cookie = 'agent-teams-web-approval=1';
+            const withdraw = ctx.connection.authentication.register({
+                authenticate(request) {
+                    const raw = request.headers?.cookie;
+                    const value = Array.isArray(raw) ? raw.join('; ') : raw ?? '';
+                    return value.split(';').some(part => part.trim() === cookie) ? peer : undefined;
+                },
+            });
+            ctx.effect(() => () => withdraw());
+        }
         const stateUrl = baseUrl + '/plugins/dsh-agent-teams/state';
         const stateQuery = new URLSearchParams({ session: captain.id, summary: '1' });
         const getState = (query = '', tag) => fetch(query ? `${stateUrl}?${query}` : stateUrl, {
@@ -211,7 +230,7 @@ export function apply(ctx) {
             signal: AbortSignal.timeout(10000),
         });
         const draftResponse = await getState(stateQuery);
-        assert.equal(draftResponse.status, 200);
+        assert.equal(draftResponse.status, 200, await draftResponse.clone().text());
         const draftTag = draftResponse.headers.get('etag');
         assert.match(draftTag, /^W\/"/);
         const draftTeams = (await draftResponse.json()).teams;

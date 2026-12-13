@@ -42,7 +42,7 @@
 
 ## 版本更新
 
-[v0.3.0](./release-notes/v0.3.0.md) 是 npm `latest` 上的正式版本，这一版把插件迁到 DeepSeek Harness 0.3。安装下限现在是 `0.3.0-rc.1`（[compatibility.json](./compatibility.json)），低于它的宿主会被安装器拒绝。上一版正式版为 [v0.2.5](./release-notes/v0.2.5.md)；v0.2.6 并没有带上 0.3 的声明。0.3 上的冷唤醒已知问题见 [release notes](./release-notes/v0.3.0.md)。
+[v0.3.0](./release-notes/v0.3.0.md) 是 npm `latest` 上的正式版本，这一版把插件迁到 DeepSeek Harness 0.3。安装下限现在是 `0.3.0-rc.1`（[compatibility.json](./compatibility.json)），低于它的宿主会被安装器拒绝。上一版正式版为 [v0.2.5](./release-notes/v0.2.5.md)；v0.2.6 并没有带上 0.3 的声明。本版改动见 [release notes](./release-notes/v0.3.0.md)。
 
 ## 为什么需要 AgentTeams？
 

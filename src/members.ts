@@ -813,9 +813,17 @@ export function installMemberSelectionRuntime(
 
       const durableMember = team.members.find(member => member.name === memberName)
       selection = selectionFromMember(durableMember)
-      if (selection !== undefined && (descriptor.agentProvider !== durableMember?.provider || descriptor.agentModel !== durableMember?.model)) {
+      // Only a descriptor that actually recorded a route can contradict the saved
+      // team route. Harness 0.3 writes the managed activation's route into the
+      // Session's model-selection projection instead of the descriptor, so both
+      // fields are absent there and the restored selection below is authoritative.
+      const descriptorRoute = descriptor.agentProvider !== undefined && descriptor.agentModel !== undefined
+      if (selection !== undefined && descriptorRoute
+        && (descriptor.agentProvider !== durableMember?.provider || descriptor.agentModel !== durableMember?.model)) {
         throw new Error(
-          `agent-teams: saved model route for member "${memberName}" does not match its subagent descriptor`,
+          `agent-teams: saved model route for member "${memberName}" does not match its subagent descriptor`
+          + ` (descriptor ${String(descriptor.agentProvider)}/${String(descriptor.agentModel)},`
+          + ` team ${String(durableMember?.provider)}/${String(durableMember?.model)})`,
         )
       }
     }
