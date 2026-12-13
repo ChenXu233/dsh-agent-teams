@@ -501,7 +501,7 @@ async function mountPlanRouteHarness() {
       if (key === 'workspaceRegistry' || key === 'workspace') return { list() { return [] } }
       // Auth gate stub: this harness proves the handler body, not the browser
       // cookie exchange (covered by scripts/web-routes-verify.mjs).
-      if (key === 'connection') return { requestRejection() { return undefined } }
+      if (key === 'connection') return { admit() { return { peer: {} } } }
       return undefined
     },
     on(name, listener) {

@@ -1150,7 +1150,14 @@ export async function spawnMember(
       + 'check that the subagent provider row (e.g. subagent-spawn) is mounted in the composition',
     )
   }
-  if (provider.prepareContinuable === undefined) {
+  // 0.2.2 selected local activation with `prepareContinuable()`; 0.3.0 removes
+  // that method and its request/spec types, declaring `continuable: true` on
+  // the provider instead (the manager now owns seeding and creation). Read both
+  // structurally: the removed method is not in the 0.3.0 declarations, and the
+  // flag is absent from every 0.2.2 provider.
+  const declaresContinuable = (provider as unknown as { continuable?: unknown }).continuable === true
+    || (provider as unknown as { prepareContinuable?: unknown }).prepareContinuable !== undefined
+  if (!declaresContinuable) {
     throw new Error(`agent-teams: provider "${config.provider}" does not support continuable members`)
   }
   const legacyCapabilities = provider.capabilities as unknown as { persona?: boolean; toolFilter?: boolean }
@@ -1567,4 +1574,3 @@ function isBusyCompactionError(error: unknown): boolean {
   return error instanceof Error && (error as { name?: string }).name === 'ManualCompactionError'
     && (error as { code?: string }).code === 'busy'
 }
-

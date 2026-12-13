@@ -134,10 +134,15 @@ export declare function guardSubagentDelivery(ctx: Context, isRetired: (targetId
 /**
  * Names the host's `tools.restrict()` would admit for this agent's layer
  * chain, or undefined when the host does not expose its registry view.
- * restrict() rejects unknown names with a hard error, so the spawn path must
- * check entries against this view before forwarding them. Source:
- * dsh-tools view()/restrict() in 0.1.5-rc.1; older Harness generations lack
- * the surface and keep the verbatim list.
+ *
+ * 0.1.5-rc.1 through 0.2.2 kept a private `view(scope).restrictableNames`
+ * behind a hard "unknown global tool" rejection, so the spawn path pre-checked
+ * its filter against it. 0.3.0 deletes `view` (the registry splits into
+ * `visible`/`names`/`registered`) and validates `allow` only, so a denied
+ * name that no provider offers is legal. The probe therefore returns undefined
+ * there and the verbatim list is forwarded as-is — the correct trade, since
+ * inferring a restrictable set from the root registry could silently drop a
+ * deny entry that still matters on the child.
  */
 export declare function restrictableToolNames(agent: Agent): ReadonlySet<string> | undefined;
 /**

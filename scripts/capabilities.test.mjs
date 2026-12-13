@@ -7,8 +7,10 @@ import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { ToolRuntime } from '@deepseek-ai/dsh-tools'
-import { apply as applyNativeExecutor, inject as nativeExecutorInject, name as nativeExecutorName } from '@deepseek-ai/dsh-tool-executor-native'
+import { apply as applyNativeExecutor, inject as nativeExecutorInject, name as nativeExecutorName } from '@deepseek-ai/dsh-tool-registry-native'
 import { SystemPrompt, renderPrompt } from '@deepseek-ai/dsh-system-prompt'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { installTeamCapabilities, TEAM_MEMBER_PROMPT } from '../lib/capabilities.js'
 import { TEAM_TOOL_NAMES, MEMBER_TOOL_NAMES } from '../lib/tool-names.js'
 import { usageSectionText } from '../lib/index.js'
@@ -45,7 +47,9 @@ async function mountCodeRuntime(host, workspace) {
     let modern = false
     try { requireBase.resolve('@deepseek-ai/dsh-ptc-runtime-node'); modern = true } catch {}
     if (modern) {
-      await load('session-projection')
+      // The caller may already have mounted the projection registry to admit a
+      // SystemPrompt section; registering it twice is a hard Cordis error.
+      if (host.get('sessionProjections') === undefined) await load('session-projection')
       let hasWorkingDirectory = false
       try { requireBase.resolve('@deepseek-ai/dsh-working-directory'); hasWorkingDirectory = true } catch {}
       if (hasWorkingDirectory) await load('working-directory')
@@ -68,6 +72,12 @@ test('stable tool presentation uses real scoped registry and prompt assembly', a
   const workspace = await mkdtemp(join(tmpdir(), 'agent-teams-capabilities-'))
   const stateRoot = join(workspace, '.agent-teams')
   const host = new Context()
+  // 0.3.0 moved registered Session state under `ctx.sessionData`, and
+  // SystemPrompt admits its section projection there before it provides
+  // `systemPrompt`. Mount the real chain instead of leaving every service
+  // pending: data -> projections -> prompt -> tools.
+  await host.plugin(PersistedSessionDataService).await()
+  await host.plugin(SessionProjectionRegistry).await()
   const prompt = host.plugin(SystemPrompt, { includeHarnessIdentity: false })
   await prompt.await()
   const tools = host.plugin(ToolRuntime)

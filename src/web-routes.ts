@@ -11,7 +11,45 @@ export interface WebRouteHost {
   }): () => void
 }
 
-export type BrowserRequestGate = Pick<HostConnectionService, 'requestRejection'>
+/**
+ * Request admission offered by the Connection service.
+ *
+ * 0.2.2 exposed `requestRejection(req)`; 0.3.0 deletes it and keeps the
+ * primitive it wrapped, `admit(req)`, which returns the admitted Peer or a
+ * `rejection` status (0.3.0 adds 503 for a verifier that failed without a
+ * decision). `admit` exists on both, and on 0.2.2 it was already the call that
+ * ran underneath `requestRejection`, so one structural gate covers the whole
+ * supported corridor instead of a per-version branch.
+ */
+export type BrowserRequestGate = Pick<HostConnectionService, 'admit'>
+
+/**
+ * Admit one raw node:http request through Connection's source policy and
+ * credential verifiers.
+ *
+ * The request facts are passed as a variable, not a literal: 0.2.2's
+ * `ConnectionTrustRequest` declares only `headers`, and an object literal
+ * would fail its excess-property check for `method`/`url`/`socket`.
+ * @param gate - the live Connection service, or undefined while it is absent.
+ * @param req - the raw WebServer request.
+ * @returns the refusal status, or undefined when the request may proceed.
+ */
+export function requestRejectionStatus(
+  gate: BrowserRequestGate | undefined,
+  req: IncomingMessage,
+): number | undefined {
+  // Missing/disposing Connection is an assembly failure, never an invitation
+  // to expose workspace state or accept plan mutations.
+  if (gate === undefined) return 503
+  const request = {
+    headers: req.headers,
+    method: req.method,
+    url: req.url,
+    ...req.socket === undefined ? {} : { socket: { destroyed: req.socket.destroyed } },
+  }
+  const admission = gate.admit(request)
+  return 'rejection' in admission ? admission.rejection : undefined
+}
 
 export class RequestBodyError extends Error {
   constructor(message: string, readonly status: 400 | 413) {
@@ -107,10 +145,7 @@ export function authenticatedWebRoutes(
       return server.register({
         ...route,
         async handler(req, res) {
-          const gate = connection()
-          // Missing/disposing Connection is an assembly failure, never an
-          // invitation to expose workspace state or accept plan mutations.
-          const rejection = gate === undefined ? 503 : gate.requestRejection(req)
+          const rejection = requestRejectionStatus(connection(), req)
           if (rejection !== undefined) {
             res.writeHead(rejection, {
               'content-type': 'application/json; charset=utf-8',

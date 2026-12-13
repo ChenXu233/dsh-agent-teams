@@ -277,6 +277,38 @@ await test('spawn explicitly passes reasoning effort, preserving persona and too
   assert.equal(member.id, 'child')
 })
 
+await test('0.3.0 providers declare continuable instead of prepareContinuable', async () => {
+  // 0.2.3-alpha.4 replaced the provider's `prepareContinuable()` capability
+  // with a `continuable: true` declaration; the manager now owns seeding and
+  // Agent creation. A host that only declares the flag must still spawn.
+  let received
+  const ctx = { subagents: {
+    getProvider: () => ({ continuable: true, capabilities: { persona: false, toolFilter: false } }),
+    startActivation: async spec => { received = spec; return { childId: 'child', result: Promise.resolve({}) } },
+  } }
+  const captain = { id: 'captain' }
+  const team = { id: 'team', name: 'Team', captainSessionId: captain.id, members: [], tasks: [], createdAt: 1, taskSeq: 0 }
+  const member = { id: '', name: 'worker', role: 'engineer', joinedAt: 1, status: 'idle' }
+  await spawnMember(ctx, { provider: 'spawn', maxDepth: 0 }, { withPending: (_p, _l, _s, run) => run() },
+    { provider: 'chosen', model: 'model', reasoningEffort: 'high' }, captain, team, member, '.agent-teams', signal)
+  assert.equal(received.provider, 'spawn')
+  assert.equal(received.delivery, 'parent')
+  assert.equal(member.id, 'child')
+
+  // Neither declaration is still the actionable error: the provider cannot
+  // host a continuable member at all.
+  const unsupported = { subagents: {
+    getProvider: () => ({ capabilities: {} }),
+    startActivation: async () => { throw new Error('must not start') },
+  } }
+  await assert.rejects(
+    spawnMember(unsupported, { provider: 'spawn', maxDepth: 0 }, { withPending: (_p, _l, _s, run) => run() },
+      { provider: 'chosen', model: 'model', reasoningEffort: 'high' }, captain, team,
+      { id: '', name: 'worker', role: 'engineer', joinedAt: 1, status: 'idle' }, '.agent-teams', signal),
+    /does not support continuable members/,
+  )
+})
+
 await test('depth deny entries resolve against the host tool registry (#163, #164)', async () => {
   // Host compositions register the delegation tool under a configurable
   // name (dsh-tool-subagent `toolName`, default `subagent`; the dsh-base

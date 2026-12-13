@@ -71,7 +71,7 @@ async function mount(matrixConfig) {
     get(key) {
       if (key === 'webServer' || key === 'httpServer') return webServer
       if (key === 'workspaceRegistry' || key === 'workspace') return { list() { return [] } }
-      if (key === 'connection') return { requestRejection() { return undefined } }
+      if (key === 'connection') return { admit() { return { peer: {} } } }
       if (key === 'commands') return commandsFace
       if (key === 'typert') return { lookups: { get: () => undefined } }
       return undefined

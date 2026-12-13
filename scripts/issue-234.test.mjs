@@ -31,7 +31,9 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { ToolRuntime } from '@deepseek-ai/dsh-tools'
-import { apply as applyNativeExecutor, inject as nativeExecutorInject, name as nativeExecutorName } from '@deepseek-ai/dsh-tool-executor-native'
+import { apply as applyNativeExecutor, inject as nativeExecutorInject, name as nativeExecutorName } from '@deepseek-ai/dsh-tool-registry-native'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { registerAgentTeamsTools } from '../lib/tools.js'
 import { readTeam, sanitizeKey, writeTeam } from '../lib/state.js'
 
@@ -77,6 +79,12 @@ const REAL_PLAN = {
 async function mount() {
   const workspace = await mkdtemp(join(tmpdir(), 'agentteams-234-'))
   const host = new Context()
+  // 0.3.0 moved registered Session state under `ctx.sessionData`, and
+  // SystemPrompt admits its section projection there before it provides
+  // `systemPrompt`. Mount the real chain instead of leaving every service
+  // pending: data -> projections -> prompt -> tools.
+  await host.plugin(PersistedSessionDataService).await()
+  await host.plugin(SessionProjectionRegistry).await()
   const prompt = host.plugin(SystemPrompt, { includeHarnessIdentity: false })
   await prompt.await()
   const runtime = host.plugin(ToolRuntime)

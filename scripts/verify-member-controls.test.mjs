@@ -193,7 +193,7 @@ async function mountHarness(options = {}) {
     get(key) {
       if (key === 'webServer' || key === 'httpServer') return webServer
       if (key === 'workspaceRegistry' || key === 'workspace') return { list() { return [] } }
-      if (key === 'connection') return { requestRejection() { return undefined } }
+      if (key === 'connection') return { admit() { return { peer: {} } } }
       if (key === 'commands') return { list() { return [] }, async execute() { return undefined } }
       // The session store is a registry read, never an injected property:
       // cordis throws on an undeclared service property, so a fake that hands

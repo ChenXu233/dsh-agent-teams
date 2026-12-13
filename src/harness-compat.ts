@@ -483,10 +483,15 @@ interface ToolsRegistryView {
 /**
  * Names the host's `tools.restrict()` would admit for this agent's layer
  * chain, or undefined when the host does not expose its registry view.
- * restrict() rejects unknown names with a hard error, so the spawn path must
- * check entries against this view before forwarding them. Source:
- * dsh-tools view()/restrict() in 0.1.5-rc.1; older Harness generations lack
- * the surface and keep the verbatim list.
+ *
+ * 0.1.5-rc.1 through 0.2.2 kept a private `view(scope).restrictableNames`
+ * behind a hard "unknown global tool" rejection, so the spawn path pre-checked
+ * its filter against it. 0.3.0 deletes `view` (the registry splits into
+ * `visible`/`names`/`registered`) and validates `allow` only, so a denied
+ * name that no provider offers is legal. The probe therefore returns undefined
+ * there and the verbatim list is forwarded as-is — the correct trade, since
+ * inferring a restrictable set from the root registry could silently drop a
+ * deny entry that still matters on the child.
  */
 export function restrictableToolNames(agent: Agent): ReadonlySet<string> | undefined {
   const tools = (agent?.ctx as unknown as { tools?: { view?: (scope?: unknown) => ToolsRegistryView } })?.tools
@@ -518,14 +523,22 @@ export function memberToolFilter(maxDepth: number | undefined, knownTools: Reado
 }
 
 /**
+ * The host's `tools.restrict()` rejection wording across the corridor.
+ *
+ * 0.2.2 reported `names unknown global tool "x"; known global tools: …`;
+ * 0.3.0 reports `names unknown inherited tool "x"; known inherited tools: …`
+ * and validates `allow` only. Both spellings quote the offenders, which is the
+ * only part this parser trusts.
+ */
+const UNKNOWN_TOOL_REPORT = /unknown (?:global|inherited) tool/
+
+/**
  * Names a `tools.restrict()` rejection reported as unknown, or an empty list
- * for every other failure. The host names the offenders verbatim
- * (`tools.restrict() names unknown global tool "x"; known global tools: …`);
- * only that report may relax a filter (#164, #166).
+ * for every other failure. Only that report may relax a filter (#164, #166).
  */
 function unknownToolNames(error: unknown): string[] {
   const message = error instanceof Error ? error.message : String(error)
-  if (!message.includes('unknown global tool')) return []
+  if (!UNKNOWN_TOOL_REPORT.test(message)) return []
   return [...message.matchAll(/"([^"]+)"/g)].map(match => match[1] as string)
 }
 

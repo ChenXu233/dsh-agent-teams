@@ -53,7 +53,7 @@ function makeFakeCtx(options = {}) {
     if (name === 'typert') return options.typert
     if (name === 'webServer') return { register: (route) => registeredRoutes.push(route) }
     if (name === 'workspaceRegistry') return { list: () => [] }
-    if (name === 'connection') return { requestRejection: () => undefined }
+    if (name === 'connection') return { admit: () => ({ peer: {} }) }
     return undefined
   }
   base.tools = { register: (definition) => registeredTools.set(definition.name, definition) }

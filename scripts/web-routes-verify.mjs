@@ -9,8 +9,11 @@ import { authenticatedWebRoutes, readJsonRequest, RequestBodyError } from '../li
 
 const ctx = new Context()
 const routes = new Map()
+// 0.2.2 minted the browser credential through the index token exchange; 0.3.0
+// moved that exchange out of the service, so only older hosts serve it.
+const servesIndexExchange = typeof ctx.connection?.authorizeIndex === 'function'
 const server = createServer((req, res) => {
-  if (req.url.startsWith('/?token=')) {
+  if (servesIndexExchange && req.url.startsWith('/?token=')) {
     ctx.connection.authorizeIndex(req, res)
     return
   }
@@ -82,10 +85,8 @@ try {
   }
   assert.equal(calls, 0, 'unauthenticated requests must not read or mutate team state')
 
-  const exchange = await fetch(gate.authenticatedUrl(base), { redirect: 'manual' })
-  assert.equal(exchange.status, 303)
-  const cookie = exchange.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
-  assert(cookie, 'real Connection must issue a browser cookie')
+  const credential = await installBrowserCredential(base)
+  const cookie = credential.cookie
   for (const path of paths) {
     const response = await fetch(base + path, {
       method: path.endsWith('/plan') ? 'POST' : 'GET', headers: { cookie, origin: base },
@@ -134,9 +135,45 @@ try {
   await reloaded.inertia
   assert(paths.every(path => routes.has(path)), 'reload restores exactly one registration')
   await reloaded.dispose()
+  await credential.dispose?.()
   console.log('PASS Web routes: real host authentication, bounded bodies, trusted origins, fail-closed startup, disposal and reload')
 } finally {
   await ctx.fiber.dispose()
   server.closeAllConnections()
   if (server.listening) await new Promise(resolve => server.close(resolve))
+}
+
+/**
+ * Issue the browser credential this host's Connection accepts.
+ *
+ * 0.2.2 kept the index token exchange on the service (`authorizeIndex` +
+ * `authenticatedUrl`) and handed back a signed cookie. 0.3.0 moved that
+ * exchange out and standardized plugin authentication on
+ * `connection.authentication`: a provider verifies one carrier, and `admit()`
+ * applies the Host/Origin fence before it. The exchange is host-owned and this
+ * plugin never touches it, so the 0.3.0 branch registers an equivalent verifier
+ * and then exercises the same real `admit()` path the route gate calls.
+ * @param base - this test server's origin.
+ * @returns the cookie to send and a disposer for the registered verifier.
+ */
+async function installBrowserCredential(base) {
+  if (typeof gate.authenticatedUrl === 'function') {
+    const exchange = await fetch(gate.authenticatedUrl(base), { redirect: 'manual' })
+    assert.equal(exchange.status, 303)
+    const cookie = exchange.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
+    assert(cookie, 'real Connection must issue a browser cookie')
+    return { cookie }
+  }
+  assert.equal(typeof gate.authentication?.register, 'function',
+    'host must expose standardized connection authentication')
+  const peer = gate.createPeer({ principal: { kind: 'owner' } })
+  const cookie = 'agent-teams-test=1'
+  const withdraw = gate.authentication.register({
+    authenticate(request) {
+      const raw = request.headers?.cookie
+      const value = Array.isArray(raw) ? raw.join('; ') : raw ?? ''
+      return value.split(';').some(part => part.trim() === cookie) ? peer : undefined
+    },
+  })
+  return { cookie, dispose: () => withdraw() }
 }
