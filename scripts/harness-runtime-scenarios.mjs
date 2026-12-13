@@ -1,5 +1,5 @@
 /** Shared built-product scenarios for registry releases and explicitly identified source checkouts. */
-import { mkdirSync, writeFileSync, readFileSync, existsSync, copyFileSync, symlinkSync, unlinkSync, lstatSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, existsSync, copyFileSync, symlinkSync, unlinkSync, lstatSync, rmSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hostVerification } from './harness-validation.mjs';
@@ -43,6 +43,10 @@ export async function runPluginInstallation({ version, pluginVersion, artifact, 
 export async function runRuntimeScenarios({ report, runtime, command, environment, selectedScenarios = runtimeScenarios, linkWorkspacePackages = false }) {
 const runs = [];
 for (const scenario of selectedScenarios) {
+    // A scenario owns its whole directory: reusable --runtime-dir runs must not
+    // inherit a previous attempt's durable team state or appended trace, which
+    // would fail as "team id is taken" or resurrect stale passing assertions.
+    rmSync(join(report, scenario), { recursive: true, force: true });
     const home = join(report, scenario, 'home'), profile = join(home, 'profiles', 'headless'), workspace = join(report, scenario, 'workspace');
     mkdirSync(profile, { recursive: true });
     mkdirSync(workspace, { recursive: true });

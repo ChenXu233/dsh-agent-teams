@@ -7,6 +7,8 @@ import { appendFileSync, readFileSync, mkdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { createUserMessage, LlmAdapter, ToolCallId } from '@deepseek-ai/dsh-llm';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 
 const businessNames = ['agent_teams_create', 'agent_teams_approve', 'agent_teams_edit_plan', 'agent_teams_add_member', 'agent_teams_remove_member', 'agent_teams_create_task', 'agent_teams_reassign_task', 'agent_teams_claim_task', 'agent_teams_update_task', 'agent_teams_send_message', 'agent_teams_status', 'agent_teams_resume', 'agent_teams_delete'];
 const goal = 'Use AgentTeams to prepare a plan, then wait for my approval.';
@@ -69,18 +71,20 @@ class ProtocolAdapter extends LlmAdapter {
         if (scenario.phase === 'revise') {
             if (scenario.step++ === 0) {
                 const args = { operations: [{ action: 'update_task', task_id: 't1', subject: 'Recovered task' }] };
-                yield* scenario.ptc ? call('run_code', { code: `return await tools.agent_teams_edit_plan(${JSON.stringify(args)});`, description: 'Revise the existing staged task after history compaction' }) : call('agent_teams_edit_plan', args);
+                yield* scenario.ptc ? call('run_code', { code: `await tools.agent_teams_edit_plan(${JSON.stringify(args)})`, description: 'Revise the existing staged task after history compaction' }) : call('agent_teams_edit_plan', args);
             } else yield* textChunks('EXISTING_PLAN_REVISED');
             return;
         }
         if (scenario.phase === 'archive') {
-            if (scenario.step++ === 0) yield* scenario.ptc ? call('run_code', { code: 'return await tools.agent_teams_delete({});', description: 'Archive the team at the user request' }) : call('agent_teams_delete', {});
+            if (scenario.step++ === 0) yield* scenario.ptc ? call('run_code', { code: 'await tools.agent_teams_delete({})', description: 'Archive the team at the user request' }) : call('agent_teams_delete', {});
             else yield* textChunks('TEAM_ARCHIVED');
             return;
         }
         if (scenario.ptc && scenario.step === 1) {
             scenario.step++;
-            yield* call('run_code', { code: 'await tools.agent_teams_status({}); return "STATUS_OUTPUT_DISCARDED\\n" + "historical-output ".repeat(1000);', description: 'Inspect current team status, retaining only a receipt' });
+            // 0.3.0 runs programs as scoped REPL statements with no top-level
+            // `return`: output reaches the model only through `inspect(...)`.
+            yield* call('run_code', { code: 'await tools.agent_teams_status({});\ninspect("STATUS_OUTPUT_DISCARDED\\n" + "historical-output ".repeat(1000))', description: 'Inspect current team status, retaining only a receipt' });
             return;
         }
         if (scenario.ptc && scenario.step === 2) {
@@ -97,15 +101,31 @@ class ProtocolAdapter extends LlmAdapter {
         ];
         if (step >= actions.length) { yield* textChunks('STAGED_PLAN_READY'); return; }
         const [name, args] = actions[step];
-        yield* scenario.ptc ? call('run_code', { code: `return await tools.${name}(${JSON.stringify(args)});`, description: 'Build the user-reviewable staged plan' }) : call(name, args);
+        yield* scenario.ptc ? call('run_code', { code: `await tools.${name}(${JSON.stringify(args)})`, description: 'Build the user-reviewable staged plan' }) : call(name, args);
     }
 }
 
 async function enablePtc(agent) {
     if (typeof agent.ctx.tools.presentAs === 'function') return agent.ctx.tools.presentAs('ptc');
-    const ptc = await import('@deepseek-ai/dsh-tool-executor-ptc');
-    const fork = agent.ctx.plugin({ name: ptc.name, inject: ptc.inject, Config: ptc.Config, apply: ptc.apply });
-    return () => fork.dispose();
+    // 0.3.0 turns the old per-scope presenter into root registries: a scope
+    // selects PTC by mounting the PTC registry plugin in it. Resolve host
+    // packages through the profile's own Harness dependency, exactly as the
+    // loader does, instead of a bare specifier this fixture cannot resolve.
+    const requireProfile = createRequire(new URL('./package.json', import.meta.url));
+    const requireBase = createRequire(createRequire(requireProfile.resolve('@deepseek-ai/dsh/package.json')).resolve('@deepseek-ai/dsh-base/package.json'));
+    const load = name => import(pathToFileURL(requireBase.resolve(name)).href);
+    const fibers = [];
+    try {
+        let hasRuntime = false;
+        try { hasRuntime = agent.ctx.get('ptcRuntime') !== undefined } catch { hasRuntime = false }
+        if (!hasRuntime) {
+            const runtime = await load('@deepseek-ai/dsh-ptc-runtime-node');
+            fibers.push(agent.ctx.plugin(runtime.default ?? runtime, { timeoutMs: 10000, maxOutputBytes: 1024 * 1024, maxOldGenerationSizeMb: 128 }));
+        }
+        const registry = await load('@deepseek-ai/dsh-tool-registry-ptc');
+        fibers.push(agent.ctx.plugin({ name: registry.name, inject: registry.inject, Config: registry.Config, apply: registry.apply }));
+    } catch (error) { await Promise.allSettled(fibers.map(fiber => fiber.dispose?.())); throw error }
+    return async () => { for (const fiber of fibers.reverse()) await fiber.dispose?.() };
 }
 
 export const name = 'runtime-lab-protocol-compatibility';

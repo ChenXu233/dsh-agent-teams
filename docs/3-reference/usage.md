@@ -107,14 +107,14 @@
 
 - **原生模型座位（`dsh-proton-adapter-dsh`）**：宿主那条 `conversation.input.model` 对寻址子代理会话是被围起来的——它的注入面回答 `available: false`，所以宿主自己的选择器在成员页整块渲染 `null`，`directory.load()` / `select()` 直接抛错。座位由质子接管（占座、把胜出的那条重新画一遍、kit 组装全在 `dsh-proton-adapter-dsh`，见该仓库的 `protonModelSeat`）；本插件只回答质子问的那个问题：**这个会话的选择去哪**。回答只含三个成员——`available: true`（不写它选择器根本不画）、`load`（空函数，两个 picker 打开时都会调，而被围起来的目录会抛）、`select`（转 `POST /member/model`）；`directory` 故意不动，模型分组与推理档位元数据继续用宿主那份。
 - **接管只在证明确是成员后发生**：客户端先读 `GET /member/membership` 的缓存，未命中就保持宿主行为——否则每个插件的子代理页都会冒出一个用不了的选择器。kit 按「条目 × 会话」组装一次，所以首次绘制时归属还没定的页面会一直用出厂路由，直到重新挂载；那种页面上的备用药丸会**不**让位，不会两边都空。
-- **安装**：把两个包装进 profile 就行——质子从 `0.1.6` 起每个包自带组合行，`dsh plugin add` 装完就挂上了，不需要手写 patch：
+- **安装**：把两个包装进 profile 就行——质子每个包自带组合行，`dsh plugin add` 装完就挂上了，不需要手写 patch：
 
   ```sh
   dsh plugin --profile <profile> add dsh-proton dsh-proton-adapter-dsh
   ```
 
-  重启 profile 后 `ctx.protonModelSeat` 才存在。不装时 `ctx.inject(['protonModelSeat'], …)` 的回调根本不执行，插件回到备用药丸，其余功能不变。**质子 `0.1.5` 及更早**的 bundle patch 是空数组，那一代还要在 profile 的 `cordis.patch.yml` 里补两行 `insert`（`id: proton` / `id: proton-adapter-dsh`，`name` 等于包名）。
-- **本插件的 YAML 不代劳这件事**：本包的 `cordis.patch.yml` 只能 `insert` 组合行，行里的 `name` 由启动器从 **profile 根**解析。质子只是本包的普通依赖，pnpm 把它放在 `node_modules/.pnpm/` 下，profile 根解析不到（实测 `MODULE_NOT_FOUND`）；插一行不是「自动挂载」，是插一条加载不出来的插件。要让它自动，只有把质子提成本包的非可选 peer（让 `auto-install-peers` 把它装到根上）——代价是每个装本插件的人都被装上质子三个包，且解析失败会让整个组合报错，所以默认不这么做。
+  重启 profile 后 `ctx.protonModelSeat` 才存在。不装时 `ctx.inject(['protonModelSeat'], …)` 的回调根本不执行，插件回到备用药丸，其余功能不变。质子自己的 `engines.dsh` 决定它能装在哪个宿主上，所以原生座位跟着质子的门槛走，与本插件的下限无关。
+- **本包不代装质子**：质子不在本包的 `dependencies` 里——本包只按类型引用它的 `model-seat` 契约（devDependency），运行时通过 `ctx.inject(['protonModelSeat'])` 结构对接，质子缺席时上面那条兜底路径生效。这也让质子的宿主 `engines.dsh` 不会拽动本插件的下限。质子的组合行必须装进 **profile 根**：本包的 `cordis.patch.yml` 只能 `insert` 组合行，行里的 `name` 由启动器从 profile 根解析，嵌套在 `node_modules/.pnpm/` 下的副本解析不到（实测 `MODULE_NOT_FOUND`）；插一行不是「自动挂载」，是插一条加载不出来的插件。
 - **归档成员只读**：团队 halted 后控件仍在，但模型与命令入口按归档态禁用，历史可查看。
 - **不唤醒冷成员**：`/member/commands` 与 `/member/relay` 只读进程内已存在的 Agent，冷成员返回 409；只有发消息才会投递（并按其所在团队规则唤醒）。
 - **归属判定在插件侧**：客户端读不到团队状态，先向 `GET /member/membership?sessionId=` 探一次并缓存；未命中（非成员会话）三个控件都不渲染，交还宿主自带界面。
