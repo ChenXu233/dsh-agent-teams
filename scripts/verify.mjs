@@ -1474,14 +1474,11 @@ const spawnTeam = {
 await spawnMember(
   {
     subagents: {
-      getProvider: () => ({
-        prepareContinuable: () => undefined,
-        capabilities: { persona: true, toolFilter: true },
-      }),
+      getProvider: () => ({ continuable: true, capabilities: { persona: true, toolFilter: true } }),
       list: () => ['spawn'],
-      startContinuable: async (spec) => {
+      startActivation: async (spec) => {
         startSpec = spec
-        return { childId: 'spawned-member', messageId: 'welcome-message' }
+        return { childId: 'spawned-member', result: Promise.resolve() }
       },
     },
   },
@@ -1498,8 +1495,8 @@ await spawnMember(
 )
 check(
   '#20: spawn receives the resolved per-member provider and model',
-  startSpec?.request?.agentOptions?.provider === 'other-provider'
-    && startSpec?.request?.agentOptions?.model === 'other-model'
+  startSpec?.agentOptions?.provider === 'other-provider'
+    && startSpec?.agentOptions?.model === 'other-model'
     && spawnMemberRecord.id === 'spawned-member',
 )
 
@@ -1521,6 +1518,7 @@ function fakeChildContext({ label, parentSessionId, cwd, agentProvider, agentMod
   // Listeners keep cordis' ordering contract: one list per event, appended by
   // default and unshifted with `prepend`, dispatched outermost-first.
   const listeners = new Map()
+  const disposers = []
   const on = (name, listener, options) => {
     const list = listeners.get(name) ?? []
     if (options?.prepend === true) list.unshift(listener)
@@ -1540,16 +1538,34 @@ function fakeChildContext({ label, parentSessionId, cwd, agentProvider, agentMod
     session: {
       header: { parentSession: parentSessionId, cwd, seedLength: 0 },
       events: [descriptorEvent(label, agentProvider, agentModel)],
+      ownEvents() { return this.events.slice(this.header.seedLength ?? 0) },
     },
+    id: 'child-' + label.replace(/[^a-z0-9]+/gi, '-'),
+    status: 'running',
+    whenIdle: async () => undefined,
     // Harness 0.2.2 owns the step route on Agent.model; the plugin writes the
     // member's selection there instead of through a request listener.
     modelSelection: undefined,
     model: { select(selection) { agent.modelSelection = selection } },
   }
+  const context = {
+    agent,
+    on,
+    effect: (setup) => {
+      const dispose = setup()
+      disposers.push(dispose)
+      return dispose
+    },
+    logger: { warn() {}, debug() {}, info() {} },
+    tools: { restrict: () => () => undefined },
+    systemPrompt: { section: () => () => undefined, getSectionOrder: () => 0 },
+  }
+  agent.ctx = context
   return {
     listeners,
     waterfall,
-    context: { agent, on },
+    context,
+    dispose: () => { for (const dispose of disposers.splice(0)) dispose?.() },
   }
 }
 
@@ -1562,15 +1578,22 @@ async function routedConfig(child) {
   }))
 }
 
-let setupMemberSelection
-const selectionRuntime = installMemberSelectionRuntime({
-  subagents: {
-    registerContinuableSetup: (setup) => {
-      setupMemberSelection = setup
-      return () => undefined
-    },
+// 0.3 installs the member setup from serial `agent/created` (dispatched
+// globally, since the plugin context is a sibling of the new Agent), so the
+// fixture emits that event instead of capturing a registration callback.
+let emitCreated
+const selectionMount = {
+  subagents: {},
+  agents: { list: () => [] },
+  on(name, listener) {
+    if (name === 'agent/created') emitCreated = listener
+    return () => undefined
   },
-}, '.agent-teams')
+  effect: (setup) => setup(),
+  logger: { warn() {} },
+}
+const selectionRuntime = installMemberSelectionRuntime(selectionMount, '.agent-teams')
+const attachChild = child => emitCreated({ agent: child.context.agent })
 const freshChild = fakeChildContext({
   label: 'agent-teams:fresh-team:backend',
   parentSessionId: 'captain-session',
@@ -1582,7 +1605,7 @@ await selectionRuntime.withPending(
   'agent-teams:fresh-team:backend',
   overriddenSelection,
   async () => {
-    disposeFresh = setupMemberSelection(freshChild.context)
+    attachChild(freshChild)
   },
 )
 const freshRoute = await routedConfig(freshChild)
@@ -1594,7 +1617,7 @@ check(
     && freshRoute.provider === 'other-provider'
     && freshRoute.model === 'other-model',
 )
-disposeFresh()
+freshChild.dispose()
 
 // A pinned effort still reaches the child's own request untouched.
 const pinnedChild = fakeChildContext({
@@ -1608,7 +1631,7 @@ await selectionRuntime.withPending(
   'agent-teams:fresh-team:pinned',
   explicitEffortSelection,
   async () => {
-    disposePinned = setupMemberSelection(pinnedChild.context)
+    attachChild(pinnedChild)
   },
 )
 const pinnedRoute = await routedConfig(pinnedChild)
@@ -1618,7 +1641,7 @@ check(
     && pinnedRoute.model === 'other-model'
     && pinnedRoute.reasoningEffort === 'high',
 )
-disposePinned()
+pinnedChild.dispose()
 
 // A deployment-level policy plugin can rewrite every subagent request from a
 // global listener registered at boot (a "thinking effort" plugin forcing one
@@ -1639,7 +1662,7 @@ await selectionRuntime.withPending(
   'agent-teams:fresh-team:blanket',
   { provider: 'other-provider', model: 'other-model', reasoningEffort: 'max' },
   async () => {
-    disposeBlanket = setupMemberSelection(blanketChild.context)
+    attachChild(blanketChild)
   },
 )
 const blanketRoute = await routedConfig(blanketChild)
@@ -1649,7 +1672,7 @@ check(
     && blanketRoute.model === 'other-model'
     && blanketRoute.reasoningEffort === 'max',
 )
-disposeBlanket()
+blanketChild.dispose()
 
 const restoreWorkspace = await mkdtemp(join(tmpdir(), 'dsh-agent-teams-selection-'))
 try {
@@ -1678,7 +1701,7 @@ try {
     agentProvider: 'cold-provider',
     agentModel: 'cold-model',
   })
-  const disposeCold = setupMemberSelection(coldChild.context)
+  attachChild(coldChild)
   const coldRoute = await routedConfig(coldChild)
   check(
     'cold-resumed child restores provider, model, and reasoning from team.json',
@@ -1686,7 +1709,7 @@ try {
       && coldRoute.model === 'cold-model'
       && coldRoute.reasoningEffort === 'high',
   )
-  disposeCold()
+  coldChild.dispose()
 } finally {
   await rm(restoreWorkspace, { recursive: true, force: true })
 }

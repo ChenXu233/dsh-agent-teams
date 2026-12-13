@@ -30,10 +30,6 @@ export const phases = [
   { name: 'git artifacts', script: 'scripts/git-artifacts.mjs' },
   { name: 'harness compatibility', script: 'scripts/harness-compat-tdd.mjs' },
   { name: 'stability seams', script: 'scripts/stability-tdd.mjs' },
-  { name: 'lifecycle (modern harness)', script: 'scripts/lifecycle-verify.mjs', args: ['--modern-harness'] },
-  { name: 'member failure (modern harness)', script: 'scripts/member-failure-tdd.mjs', args: ['--modern-harness'] },
-  { name: 'lifecycle (delivery harness)', script: 'scripts/lifecycle-verify.mjs', args: ['--delivery-harness'] },
-  { name: 'member failure (delivery harness)', script: 'scripts/member-failure-tdd.mjs', args: ['--delivery-harness'] },
   { name: 'unit: regression issues', tests: [
     'scripts/issue-188.test.mjs', 'scripts/issue-189.test.mjs', 'scripts/issue-205.test.mjs',
     'scripts/issue-234.test.mjs', 'scripts/issue-236.test.mjs', 'scripts/issue-236-stale-module.test.mjs',

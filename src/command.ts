@@ -2,7 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type { CommandInvocation, CommandResult } from '@deepseek-ai/dsh-commands'
 import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
-import { agentTeamsSource, observedSessionFormatVersion } from './harness-compat.ts'
+import { agentTeamsSource } from './harness-compat.ts'
 import { parseProfileInvocation, resolveProfileTaskPlanning, type TeamProfileConfig, type AgentTeamsInvocation } from './profiles.ts'
 
 export const AGENT_TEAMS_COMMAND = 'agent-teams'
@@ -125,11 +125,8 @@ export function installAgentTeamsGestureBoundary(ctx: Context, getProfiles: () =
   const listener = async ({ agent, messages, signal }: { agent: Agent; messages: readonly UserMessage[]; signal: AbortSignal }, next: () => Promise<PreStepDecision>): Promise<PreStepDecision> => {
     const decision = await next()
     if (decision.kind === 'reject') return decision
-    // The live session header carries the format this host actually stores; the
-    // resolved module constant can name another DSH line in the same profile (#236).
-    const observed = observedSessionFormatVersion(agent)
     let invocation: AgentTeamsInvocation | undefined
-    try { invocation = invokedAgentTeamsInvocation(messages, getProfiles) } catch (error: unknown) { return { kind: 'enter', messages: [...decision.messages, createUserMessage({ content: [{ type: 'text', text: `AgentTeams profile parsing failed: ${String(error)}` }], source: agentTeamsSource({ kind: 'agent-teams-command' }, observed) })] } }
+    try { invocation = invokedAgentTeamsInvocation(messages, getProfiles) } catch (error: unknown) { return { kind: 'enter', messages: [...decision.messages, createUserMessage({ content: [{ type: 'text', text: `AgentTeams profile parsing failed: ${String(error)}` }], source: agentTeamsSource({ kind: 'agent-teams-command' }) })] } }
     if (invocation === undefined) return decision
     signal.throwIfAborted()
     const profiles = getProfiles()
@@ -140,7 +137,7 @@ export function installAgentTeamsGestureBoundary(ctx: Context, getProfiles: () =
     const text = !known
       ? `AgentTeams profile "${invocation.profile}" does not exist. Available profiles: ${Object.keys(profiles).join(', ') || '(none)'}. Do not create a team.`
       : buildActivationDirective(invocation.goal, invocation.profile, resolveProfileTaskPlanning(matched?.[1]))
-    return { kind: 'enter', messages: [...decision.messages, createUserMessage({ content: [{ type: 'text', text }], source: agentTeamsSource({ kind: 'agent-teams-command', ...invocation.goal === '' ? {} : { goal: invocation.goal }, ...invocation.profile === undefined ? {} : { profile: invocation.profile } }, observed) })] }
+    return { kind: 'enter', messages: [...decision.messages, createUserMessage({ content: [{ type: 'text', text }], source: agentTeamsSource({ kind: 'agent-teams-command', ...invocation.goal === '' ? {} : { goal: invocation.goal }, ...invocation.profile === undefined ? {} : { profile: invocation.profile } }) })] }
   }
   // Host 0.3 dispatches agent events through the agent's own scope, and a
   // listener mounted beside it (the plugin context is a sibling, not an

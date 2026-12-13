@@ -1000,13 +1000,15 @@ console.log('quality-gates TDD — tool-level closed loop')
       async listModels() { return [] },
     },
     subagents: {
-      registerContinuableSetup() { return () => {} },
+      manager: {
+        async deliverPrompt(id, content) { children.push({ id, delivered: content }); return 'accepted' },
+      },
       getProvider(name) {
         if (name !== 'spawn') return undefined
-        return { prepareContinuable() {}, capabilities: { persona: true, toolFilter: true } }
+        return { continuable: true, capabilities: { persona: true, toolFilter: true } }
       },
       list() { return ['spawn'] },
-      async startContinuable(spec) {
+      async startActivation(spec) {
         const id = `member-session-${++childSeq}`
         const child = {
           id,
@@ -1020,13 +1022,12 @@ console.log('quality-gates TDD — tool-level closed loop')
         }
         liveAgents.set(id, child)
         children.push({ id, label: spec.label })
-        return { childId: id, messageId: `welcome-${childSeq}` }
+        return { childId: id, result: Promise.resolve() }
       },
       async listChildren() { return children },
       async listDescendants() { return children },
-      async followup() { return `message-${childSeq}` },
+      async sendMessage() { return `message-${childSeq}` },
       interrupt() {},
-      async drainContinuableChildren(_parent, ids) { for (const id of ids) liveAgents.delete(id) },
     },
     logger: { debug() {}, warn() {} },
   }

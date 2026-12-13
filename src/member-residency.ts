@@ -15,7 +15,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
-import { agentTeamsSource, observedSessionFormatVersion } from './harness-compat.ts'
+import { agentTeamsSource } from './harness-compat.ts'
 
 /** Text of the parked placeholder; never delivered to a member in practice. */
 export const MEMBER_RESIDENCY_MARKER = '[agent-teams] residency'
@@ -41,7 +41,7 @@ export function parkMember(agent: Agent): string | undefined {
   if (existing !== undefined && pendingStep(agent, existing)) return existing
   const message = createUserMessage({
     content: [{ type: 'text', text: MEMBER_RESIDENCY_MARKER }],
-    source: agentTeamsSource({ kind: 'agent-teams' }, observedSessionFormatVersion(agent)),
+    source: agentTeamsSource({ kind: 'agent-teams' }),
   })
   agent.inject(message)
   if (!pendingStep(agent, message.id)) return undefined

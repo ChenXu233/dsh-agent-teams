@@ -17,10 +17,6 @@ import { buildActivationDirective, invokedAgentTeamsGoal, invokedAgentTeamsInvoc
 import { readArchivedTeam, readMailbox, readTeam, readUnreadMailbox } from '../lib/state.js'
 import { assembleTeamSnapshot, collectArchivedTeamsActivity } from '../lib/snapshot.js'
 
-const deliveryHarness = process.argv.includes('--delivery-harness')
-const modernHarness = deliveryHarness || process.argv.includes('--modern-harness')
-const hostQueue = Symbol.for(deliveryHarness ? 'dsh.subagent.deliverPrompt' : 'dsh.subagent.queuePrompt')
-
 const workspace = await mkdtemp(join(tmpdir(), 'dsh-agent-teams-lifecycle-'))
 const definitions = new Map()
 const liveAgents = new Map()
@@ -29,7 +25,6 @@ const children = []
 const deliveries = []
 const listeners = new Map()
 const childListeners = new Map()
-const continuableSetups = []
 const failNextDelivery = new Set()
 const failNextDrain = new Set()
 const failures = []
@@ -45,8 +40,8 @@ function check(label, condition, detail = '') {
 
 function session(parentSession) {
   return {
-    header: { cwd: workspace, parentSession, ...(modernHarness ? {} : { seedLength: 0 }) },
-    ...(modernHarness ? { ownEvents() { return this._ownEvents ?? [] } } : { events: [] }),
+    header: { cwd: workspace, parentSession },
+    ownEvents() { return this._ownEvents ?? [] },
     append() {},
     requestHeader() {
       return { config: { provider: 'fake', model: 'fake-model', reasoningEffort: 'high' } }
@@ -110,6 +105,9 @@ function childContext(child) {
       registry.set(name, current)
       return () => registry.set(name, (registry.get(name) ?? []).filter(candidate => candidate !== listener))
     },
+    logger: { debug() {}, warn() {} },
+    tools: { restrict: () => () => undefined },
+    systemPrompt: { section: () => () => undefined, getSectionOrder: () => 0 },
   }
 }
 
@@ -161,6 +159,12 @@ const ctx = {
     listeners.set(name, current)
     return () => listeners.set(name, current.filter(candidate => candidate !== listener))
   },
+  // The retired-member guard resolves a cold member's owning workspace from the
+  // mounted registry; a real web/CLI profile always has this service.
+  get(name) {
+    if (name === 'workspaceRegistry' || name === 'workspace') return { list: () => [{ path: workspace }] }
+    return undefined
+  },
   agents: { list: () => [],
     get(id) {
       return liveAgents.get(id)
@@ -175,45 +179,37 @@ const ctx = {
     },
   },
   subagents: {
-    registerContinuableSetup(setup) {
-      continuableSetups.push(setup)
-      return () => {}
-    },
     getProvider(name) {
       if (name !== 'spawn') return undefined
-      return { prepareContinuable() {}, capabilities: { persona: true, toolFilter: true } }
+      return { continuable: true, capabilities: { persona: true, toolFilter: true } }
     },
     list() {
       return ['spawn']
     },
-    async startContinuable(spec) {
+    async startActivation(spec) {
       const id = `member-session-${++childSeq}`
       const child = makeAgent(id, captain.id)
       child.status = 'running'
       liveAgents.set(id, child)
       children.push({ id, label: spec.label, mode: 'continuable' })
       if (typeof spec.label === 'string' && spec.label.startsWith('agent-teams:')) {
-        child.session[modernHarness ? '_ownEvents' : 'events'] = [{
+        child.session._ownEvents = [{
           type: 'subagent/descriptor',
           data: {
             version: 3,
             mode: 'continuable',
             provider: 'spawn',
             label: spec.label,
-            agentProvider: spec.request?.agentOptions?.provider ?? 'fake',
-            agentModel: spec.request?.agentOptions?.model ?? 'fake-model',
+            agentProvider: spec.agentOptions?.provider ?? 'fake',
+            agentModel: spec.agentOptions?.model ?? 'fake-model',
           },
         }]
       }
       child.ctx = childContext(child)
-      if (deliveryHarness) delete child.ctx.agent
-      if (modernHarness) {
-        for (const listener of listeners.get('agent/session-start') ?? []) listener({ agent: child, source: 'startup' })
-      } else {
-        for (const setup of continuableSetups) setup(child.ctx)
-      }
-      deliveries.push({ childId: id, content: spec.request.prompt, mode: 'initial' })
-      return { childId: id, messageId: `initial-${childSeq}` }
+      this.manager.resident.set(id, { childId: id, ancestors: [captain.id] })
+      for (const listener of listeners.get('agent/created') ?? []) listener({ agent: child, source: 'startup' })
+      deliveries.push({ childId: id, content: spec.prompt, mode: 'initial' })
+      return { childId: id, result: Promise.resolve() }
     },
     async listChildren(parentId) {
       if (parentId !== captain.id) return []
@@ -227,57 +223,60 @@ const ctx = {
     async listDescendants(parentId) {
       return this.listChildren(parentId)
     },
-    async followup(_parent, childId, content) {
-      if (this !== ctx.subagents) throw new Error('native receiver was lost')
-      if (failNextDelivery.delete(childId)) throw new Error('injected delivery failure')
-      if (deliveryDelayMs > 0) await new Promise(resolve => setTimeout(resolve, deliveryDelayMs))
-      deliveries.push({ childId, content })
-      const child = liveAgents.get(childId) ?? disposedAgents.get(childId)
-      if (child) liveAgents.set(childId, child)
-      if (child) child.status = 'running'
-      return `message-${++messageSeq}`
+    manager: {
+      resident: new Map(),
+      async deliverPrompt(childId, content, options) {
+        const receiver = ctx.subagents.manager
+        if (this !== receiver) throw new Error('native receiver was lost')
+        if (options?.delivery !== 'queue' && options?.delivery !== 'steer') throw new Error('invalid delivery mode')
+        if (failNextDelivery.delete(childId)) throw new Error('injected delivery failure')
+        if (deliveryDelayMs > 0) await new Promise(resolve => setTimeout(resolve, deliveryDelayMs))
+        deliveries.push({ childId, content, mode: options.delivery })
+        const child = liveAgents.get(childId) ?? disposedAgents.get(childId)
+        if (child) liveAgents.set(childId, child)
+        // Delivering to a cold member resumes it, which the manager records as a
+        // resident activation again.
+        if (child && !this.resident.has(childId)) this.resident.set(childId, { childId, ancestors: [captain.id] })
+        // A delivered prompt starts the member's turn, exactly like the host.
+        if (child) child.status = 'running'
+        return `message-${++messageSeq}`
+      },
+      async dispose(activation) {
+        // A reassignment retires the old activation and registers a new id, so the
+        // injection targets "the next drain attempt", not one fixed session id.
+        if (failNextDrain.size > 0) {
+          failNextDrain.delete([...failNextDrain][0])
+          throw new Error('injected drain failure')
+        }
+        const child = liveAgents.get(activation.childId)
+        if (child) {
+          child.drainCount = (child.drainCount ?? 0) + 1
+          publishStatus(child, 'idle')
+          disposedAgents.set(activation.childId, child)
+          liveAgents.delete(activation.childId)
+        }
+        this.resident.delete(activation.childId)
+      },
     },
+    async sendMessage() { throw new Error('public sendMessage is steer-only; team jobs use the manager') },
     interrupt(childId) {
+      if (failNextDrain.size > 0) {
+        failNextDrain.delete([...failNextDrain][0])
+        throw new Error('injected drain failure')
+      }
       const child = liveAgents.get(childId)
       if (child) {
         child.interruptCount = (child.interruptCount ?? 0) + 1
         publishStatus(child, 'idle')
       }
     },
-    async drainContinuableChildren(parent, childIds) {
-      for (const childId of childIds) {
-        if (failNextDrain.delete(childId)) throw new Error('injected drain failure')
-        const child = liveAgents.get(childId)
-        if (child) {
-          child.drainCount = (child.drainCount ?? 0) + 1
-          publishStatus(child, 'idle')
-          disposedAgents.set(childId, child)
-          liveAgents.delete(childId)
-        }
-      }
-      void parent
-    },
   },
   logger: { debug() {}, warn() {} },
 }
 
-// Model modern host delivery as a distinct FIFO entry. Deliberately reject
-// public sendMessage: using steer for team jobs must make this suite fail.
-if (modernHarness) {
-  const followup = ctx.subagents.followup
-  delete ctx.subagents.followup
-  delete ctx.subagents.registerContinuableSetup
-  ctx.subagents[hostQueue] = function (parent, childId, content, source, signal, delivery) {
-    if (deliveryHarness && !['queue', 'steer'].includes(delivery)) throw new Error('invalid delivery mode')
-    return followup.call(this, parent, childId, content, { source, signal })
-  }
-  ctx.subagents.sendMessage = (parent, id, content) => followup.call(ctx.subagents, parent, id, content)
-}
-
 function directPrompt(parent, childId, content, options) {
-  return modernHarness
-    ? ctx.subagents[hostQueue](parent, childId, content, options.source, options.signal, ...(deliveryHarness ? ['queue'] : []))
-    : ctx.subagents.followup(parent, childId, content, options)
+  void parent
+  return ctx.subagents.manager.deliverPrompt(childId, content, { ...options, delivery: 'queue' })
 }
 
 const agentTeamsRuntime = registerAgentTeamsTools(ctx, {
@@ -990,9 +989,15 @@ try {
   const recoverFailDispatch = await task(tRecoverFail.task_id)
   check('idle assigned gamma is claimed for the recovery-failure fixture',
     recoverFailDispatch?.status === 'claimed' && recoverFailDispatch.assignee === 'gamma')
-  const recoverFailClaim = await call('agent_teams_claim_task', { task_id: tRecoverFail.task_id }, gamma)
+  await call('agent_teams_claim_task', { task_id: tRecoverFail.task_id }, gamma)
+  // The claim kicks the scheduler, and an owned attempt the plugin has not yet
+  // observed as running is eligible for one cold recovery. Let that settle
+  // before writing the partial evidence, so the assertion targets the durable
+  // generation the host actually parked.
+  await new Promise(resolve => setTimeout(resolve, 20))
+  const parkedClaim = await task(tRecoverFail.task_id)
   await call('agent_teams_update_task', {
-    task_id: tRecoverFail.task_id, status: 'in_progress', attempt_id: recoverFailClaim.attempt_id,
+    task_id: tRecoverFail.task_id, status: 'in_progress', attempt_id: parkedClaim.attemptId,
     output: 'partial progress', commandsRun: [{ command: 'partial-check', status: 'passed' }],
   }, gamma)
   liveAgents.delete(gamma.id)
@@ -1012,12 +1017,12 @@ try {
   check('failed unobserved recovery restores the original capability and later kicks do not recast it',
     rolledBackRecovery?.status === 'in_progress'
       && rolledBackRecovery.assignee === 'gamma'
-      && rolledBackRecovery.attempt === recoverFailClaim.attempt
-      && rolledBackRecovery.attemptId === recoverFailClaim.attempt_id
+      && rolledBackRecovery.attempt === parkedClaim.attempt
+      && rolledBackRecovery.attemptId === parkedClaim.attemptId
       && deliveries.length === deliveriesBeforeFailedRecovery
       && throttledFailedRecovery?.status === 'in_progress'
-      && throttledFailedRecovery.attempt === recoverFailClaim.attempt
-      && throttledFailedRecovery.attemptId === recoverFailClaim.attempt_id
+      && throttledFailedRecovery.attempt === parkedClaim.attempt
+      && throttledFailedRecovery.attemptId === parkedClaim.attemptId
       && deliveries.length === deliveriesBeforeFailedRecovery)
   liveAgents.set(gamma.id, gamma)
   const recoverFailComplete = await call('agent_teams_claim_task', { task_id: tRecoverFail.task_id }, gamma)
@@ -1028,7 +1033,7 @@ try {
     attempt_id: recoverFailComplete.attempt_id,
   }, gamma)
   check('restored capability remains usable after a failed recovery delivery',
-    recoverFailComplete.attempt_id === recoverFailClaim.attempt_id
+    recoverFailComplete.attempt_id === parkedClaim.attemptId
       && (await task(tRecoverFail.task_id))?.status === 'completed')
   publishStatus(gamma, 'idle')
 
@@ -1313,6 +1318,10 @@ try {
   // If the captain ends the turn without completing that one takeover, it
   // must return to the ordinary member scheduler instead of staying white and
   // ownerless forever in the activity panel.
+  // Both members were handed a task in this race; their turns settle before the
+  // captain answers, so publish the idle edges the host would emit.
+  publishStatus(beta, 'idle')
+  publishStatus(gamma, 'idle')
   publishStatus(captain, 'idle')
   // The requeue lands only after team.json's atomic write, which on Windows
   // can stall on transient rename EPERM retries (issue #108), so poll for

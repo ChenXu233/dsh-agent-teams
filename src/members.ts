@@ -20,7 +20,7 @@ import { createUserMessage, LlmError, ReasoningEffortId } from '@deepseek-ai/dsh
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { agentTeamsSource, observedSessionFormatVersion, outputLimitTurn, type SessionFormatBearer, guardSubagentCreation, startMember, usesManagedActivations, guardSubagentDelivery, installContinuableMemberSetup, memberToolFilter, queueMemberPrompt, restrictableToolNames, startMemberWithLenientFilter, steerMemberPrompt, sessionOwnEvents } from './harness-compat.ts'
+import { agentTeamsSource, outputLimitTurn, guardSubagentCreation, startMember, guardSubagentDelivery, installContinuableMemberSetup, memberToolFilter, queueMemberPrompt, startMemberWithLenientFilter, steerMemberPrompt, sessionOwnEvents } from './harness-compat.ts'
 import { markMailboxDelivered, appendMailbox, CAPTAIN_KEY, createMessage, readRetiredMemberIds, readTeamSync, readTeam, releaseMailboxDelivery, withTeamLock, writeTeam } from './state.ts'
 import { mailboxPrompt } from './mailbox.ts'
 import { installMemberResidency, parkMember, parkedMessageId, unparkMember } from './member-residency.ts'
@@ -258,11 +258,11 @@ export function selectFallbackRoute(
 }
 
 /** Deliver a durable member report to the live captain at its next model step. */
-export function steerCaptainReport(captain: Pick<Agent, 'steer'> & SessionFormatBearer, from: string, content: string, receipt?: string): boolean {
+export function steerCaptainReport(captain: Pick<Agent, 'steer'>, from: string, content: string, receipt?: string): boolean {
   try {
     captain.steer(createUserMessage({
       content: [{ type: 'text', text: receipt ?? `AgentTeams message from member ${from}:\n\n${content}` }],
-      source: agentTeamsSource({ kind: 'agent-teams' }, observedSessionFormatVersion(captain)),
+      source: agentTeamsSource({ kind: 'agent-teams' }),
     }))
     return true
   } catch {
@@ -786,13 +786,12 @@ export function installMemberSelectionRuntime(
       ? savedTeam.members.find(member => member.id === child.id && member.name === memberName)
       : undefined
     const setup = pendingSetup.get(key) ?? savedMember?.runtimeSetup
-    if (usesManagedActivations(ctx.subagents) && savedMember !== undefined
-      && setup === undefined && descriptor.toolFilter === undefined) {
+    if (savedMember !== undefined && setup === undefined && descriptor.toolFilter === undefined) {
       disposeAdmission()
       throw new Error('agent-teams: saved member runtime setup is missing; refusing an unrestricted resume')
     }
     let disposeSetup = (): void => undefined
-    if (usesManagedActivations(ctx.subagents) && setup !== undefined) {
+    if (setup !== undefined) {
       try {
         const stopFilter = childCtx.tools.restrict(setup.toolFilter)
         try {
@@ -976,7 +975,7 @@ export function installMemberSelectionRuntime(
         nativeModel.select(transition.selection)
         const continuation = createUserMessage({
           content: [{ type: 'text', text: 'AgentTeams switched to the configured fallback model. Continue the current work from the conversation history and recorded task state.' }],
-          source: agentTeamsSource({ kind: 'agent-teams' }, observedSessionFormatVersion(child)),
+          source: agentTeamsSource({ kind: 'agent-teams' }),
         })
         if (signal.aborted) return
         child.cancel({ kind: 'hook', reason: 'agent-teams/model-fallback' }, { keepInbox: true })
@@ -1168,17 +1167,10 @@ export async function spawnMember(
   if (!declaresContinuable) {
     throw new Error(`agent-teams: provider "${config.provider}" does not support continuable members`)
   }
-  const legacyCapabilities = provider.capabilities as unknown as { persona?: boolean; toolFilter?: boolean }
-  if (!usesManagedActivations(ctx.subagents) && !legacyCapabilities.persona) {
-    throw new Error(`agent-teams: provider "${config.provider}" cannot apply a member persona`)
-  }
-  if (!usesManagedActivations(ctx.subagents) && !legacyCapabilities.toolFilter) {
-    throw new Error(`agent-teams: provider "${config.provider}" cannot restrict captain-only tools for members`)
-  }
   const label = `${MEMBER_LABEL_PREFIX}${team.id}:${member.name}`
   // The legacy filter of a member without a configured tool policy: the
   // captain-only deny list plus the depth entries this host registers.
-  const requestedFilter = resolvedFilter ?? memberToolFilter(config.maxDepth, restrictableToolNames(captain))
+  const requestedFilter = resolvedFilter ?? memberToolFilter(config.maxDepth)
   // The lenient retry may drop names this host reports unknown; keep the exact
   // filter the host accepted for the durable member setup.
   let acceptedFilter = requestedFilter
@@ -1217,9 +1209,7 @@ export async function spawnMember(
     relaxableDeny,
   )
   member.id = start.childId
-  if (usesManagedActivations(ctx.subagents)) {
-    member.runtimeSetup = { persona: memberPersona(team, member, stateDir, config.executionPrompt), toolFilter: acceptedFilter }
-  }
+  member.runtimeSetup = { persona: memberPersona(team, member, stateDir, config.executionPrompt), toolFilter: acceptedFilter }
   // Only a policy member carries a persisted filter snapshot; a member without
   // a policy keeps its public record shape. Legacy descriptors or runtimeSetup
   // restore the filter on cold resume, depending on the host generation.
@@ -1262,7 +1252,7 @@ export async function deliverToMember(
       if (placeholder !== undefined) {
         const message = createUserMessage({
           content,
-          source: agentTeamsSource({ kind: 'agent-teams' }, observedSessionFormatVersion(live)),
+          source: agentTeamsSource({ kind: 'agent-teams' }),
         })
         if (mode === 'steer') live.steer(message)
         else live.followup(message)
@@ -1270,7 +1260,7 @@ export async function deliverToMember(
         return true
       }
     }
-    if (mode === 'steer') await steerMemberPrompt(ctx.subagents, captain, brandedSessionId(childId), content, signal, ctx.agents.get(brandedSessionId(childId)))
+    if (mode === 'steer') await steerMemberPrompt(ctx.subagents, captain, brandedSessionId(childId), content, signal)
     else await queueMemberPrompt(ctx.subagents, captain, brandedSessionId(childId), content, signal)
     return true
   } catch (error: unknown) {
@@ -1342,15 +1332,11 @@ export function interruptMember(ctx: Context, captain: Agent, childId: string): 
  * untouched while the delivery boundary still prevents further model turns.
  */
 export function installRetiredMemberGuard(ctx: Context, stateDir: string): void {
-  guardSubagentDelivery(ctx, async (childId, sender) => {
-    // A captain-originated delivery names its workspace directly. The manager
-    // path (0.2.2 deliverPrompt) has no sender and a cold member is not
-    // attached to the session store, so fall back to the host's workspaces.
-    const senderRoot = sender?.session.header.cwd
-    if (senderRoot !== undefined) {
-      return (await readRetiredMemberIds(join(senderRoot, stateDir))).has(childId)
-    }
+  guardSubagentDelivery(ctx, async childId => {
+    // The manager addresses a child id, and a cold member is not attached to the
+    // session store, so resolve the owning workspace from what is available.
     const attachedRoot = sessionStoreOf(ctx)?.get(childId)?.header.cwd
+      ?? ctx.agents.get(childId)?.session.header.cwd
     if (attachedRoot !== undefined) {
       return (await readRetiredMemberIds(join(attachedRoot, stateDir))).has(childId)
     }

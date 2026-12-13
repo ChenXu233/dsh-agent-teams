@@ -69,7 +69,7 @@ import {
 import type { DeliveryAudit } from './quality-gates.ts'
 import { workspaceAuditor } from './workspace-audit-service.ts'
 import { readArtifactScope, snapshotWorkspacePaths, workspacePathExists } from './artifacts.ts'
-import { agentTeamsSource, observedSessionFormatVersion, restrictableToolNames } from './harness-compat.ts'
+import { agentTeamsSource } from './harness-compat.ts'
 import { memberSpawnRelaxableDeny, optionalToolPolicy, requireToolPolicy, resolveMemberToolFilter, type MemberToolFilter, type MemberToolPolicy } from './tool-policies.ts'
 import type { ContractAmendmentInput } from './state.ts'
 import type { MemberContextConfig, MemberContextWatchdogDeps } from './member-context.ts'
@@ -458,7 +458,6 @@ function memberToolSelection(
     toolPolicy: policyId,
     toolFilter: resolveMemberToolFilter(policy, {
       maxDepth: config.memberMaxDepth,
-      knownTools: restrictableToolNames(captain),
     }),
   }
 }
@@ -1198,7 +1197,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
     try {
       captain.followup(createUserMessage({
         content: [{ type: 'text', text: stagedPlanFeedbackContext(prepared.teamName) }],
-        source: agentTeamsSource({ kind: 'agent-teams' }, observedSessionFormatVersion(captain)),
+        source: agentTeamsSource({ kind: 'agent-teams' }),
       }))
     } catch (error: unknown) {
       // Do not leave the durable UI in a false waiting state when the live
@@ -1236,7 +1235,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
     try {
       captain.inject(createUserMessage({
         content: [{ type: 'text', text: stagedPlanDiscardContext(discarded.teamName) }],
-        source: agentTeamsSource({ kind: 'agent-teams' }, observedSessionFormatVersion(captain)),
+        source: agentTeamsSource({ kind: 'agent-teams' }),
       }))
     } catch (error: unknown) {
       // The archive is already authoritative. Cancellation still prevents a

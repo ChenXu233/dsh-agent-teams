@@ -13,10 +13,6 @@ import { installTeamScheduler } from '../lib/scheduler.js'
 import { readCurrentMailbox } from '../lib/mailbox.js'
 import { appendMailbox, beginTaskAttempt, createMessage, createTeamDir, readTeam, readMailbox, readUnreadMailbox, withTeamLock, writeTeam } from '../lib/state.js'
 
-const deliveryHarness = process.argv.includes('--delivery-harness')
-const modernHarness = deliveryHarness || process.argv.includes('--modern-harness')
-const hostQueue = Symbol.for(deliveryHarness ? 'dsh.subagent.deliverPrompt' : 'dsh.subagent.queuePrompt')
-
 async function eventually(predicate) {
   for (let i = 0; i < 200; i++) {
     // The plugin rewrites team.json under its team lock; this poller reads
@@ -64,6 +60,7 @@ async function fixture(t, { captainStatus = 'idle', fallback, captainOffline = f
         version: 3, mode: 'continuable', provider: 'spawn', label: 'agent-teams:team:worker',
         agentProvider: 'fake', agentModel: 'primary',
       } }],
+      ownEvents() { return this.events.slice(this.header.seedLength ?? 0) },
       append(type, data) { sessionEvents.push({ type, data }) },
     },
   }
@@ -81,7 +78,6 @@ async function fixture(t, { captainStatus = 'idle', fallback, captainOffline = f
     members: [{ id: child.id, name: 'worker', status: 'working', joinedAt: 1, provider: 'fake', model: 'primary' }],
     tasks: [{ id: 't1', subject: 'work', assignee: 'worker', status: 'in_progress', dependencies: [], attempt: 1, attemptId: 'a1', createdAt: 1, updatedAt: 1 }],
   })
-  let setup
   const rootListeners = new Map()
   const disposers = []
   const ctx = {
@@ -90,42 +86,31 @@ async function fixture(t, { captainStatus = 'idle', fallback, captainOffline = f
     on(name, listener) { rootListeners.set(name, listener); return () => rootListeners.delete(name) },
     effect(setup) { const dispose = setup(); disposers.push(dispose); return dispose },
     subagents: {
-      registerContinuableSetup(fn) { setup = fn },
-      async followup(_captain, id, content) { deliveries.push({ id, content }); return 'accepted' },
+      manager: {
+        async deliverPrompt(id, content) { deliveries.push({ id, content }); return 'accepted' },
+      },
     },
-  }
-  if (modernHarness) {
-    const oldEvents = child.session.events
-    delete child.session.events
-    delete child.session.header.seedLength
-    child.session.ownEvents = () => oldEvents
-    const followup = ctx.subagents.followup
-    delete ctx.subagents.followup
-    delete ctx.subagents.registerContinuableSetup
-    ctx.subagents[hostQueue] = function (parent, id, content, source, signal, delivery) {
-      if (deliveryHarness) assert.ok(['queue', 'steer'].includes(delivery))
-      return followup.call(this, parent, id, content, { source, signal })
-    }
-    ctx.subagents.sendMessage = (parent, id, content) => followup.call(ctx.subagents, parent, id, content)
-    setup = childCtx => {
-      child.ctx = childCtx
-      if (deliveryHarness) delete childCtx.agent
-      rootListeners.get('agent/session-start')({ agent: child, source: 'startup' })
-      return () => { for (const dispose of disposers) dispose() }
-    }
   }
   const scheduler = installTeamScheduler(ctx, { stateDir: '.agent-teams' })
   const runtime = installMemberSelectionRuntime(ctx, '.agent-teams', (workspace, teamId, memberName) => (
     scheduler.kickMember(workspace, teamId, memberName)
   ))
-  const dispose = await runtime.withPending(captain.id, 'agent-teams:team:worker', {
+  // 0.3 installs the member setup from serial agent/created.
+  await runtime.withPending(captain.id, 'agent-teams:team:worker', {
     provider: 'fake', model: 'primary', ...fallback ? { fallback } : {},
-  }, () => setup({
-    agent: child,
-    effect(setup) { const dispose = setup(); disposers.push(dispose); return dispose },
-    on(name, listener) { listeners.set(name, listener); return () => listeners.delete(name) },
-  }))
-  t.after(dispose)
+  }, async () => {
+    child.ctx = {
+      agent: child,
+      effect(setup) { const dispose = setup(); disposers.push(dispose); return dispose },
+      on(name, listener) { listeners.set(name, listener); return () => listeners.delete(name) },
+      logger: { warn() {} },
+      tools: { restrict: () => () => undefined },
+      systemPrompt: { section: () => () => undefined, getSectionOrder: () => 0 },
+    }
+    rootListeners.get('agent/created')({ agent: child, source: 'startup' })
+  })
+  const disposeSetup = () => { for (const dispose of disposers.splice(0)) dispose?.() }
+  t.after(disposeSetup)
   let retryHandler
   let projection
   let retryState = {}
@@ -162,7 +147,7 @@ async function fixture(t, { captainStatus = 'idle', fallback, captainOffline = f
   }
   settleOnCleanup = settleSilently
   return {
-    stateRoot, steers, deliveries, warnings, listeners, child, sessionEvents, memberError, payload, settleSilently, recovery, dispose,
+    stateRoot, steers, deliveries, warnings, listeners, child, sessionEvents, memberError, payload, settleSilently, recovery, dispose: disposeSetup,
     turnEvent(type, data) {
       pendingFailures.push(listeners.get('session/event')?.(child.session, { type, data }))
     },
@@ -374,17 +359,16 @@ await test('a queued error cannot fail a newer attempt created before it gets th
   assert.equal((await h.mailbox()).length, 0)
 })
 
-function outputLimitedStep(h, legacy = false) {
+function outputLimitedStep(h) {
   h.turnEvent('step/start', { turn: 1, step: 1 })
   const chunk = { type: 'finish', reason: { kind: 'max-tokens' } }
-  if (legacy) h.turnEvent('assistant/chunk', { turn: 1, step: 1, chunk })
-  else h.turnEvent('assistant/message', { turn: 1, step: 1, stream: [{ type: 'chunk', chunk }] })
+  h.turnEvent('assistant/message', { turn: 1, step: 1, stream: [{ type: 'chunk', chunk }] })
 }
 
-for (const legacy of [false, true]) {
-  await test(`terminal output limit fails the exact open attempt and reports once (${legacy ? 'legacy chunk' : 'embedded stream'})`, async t => {
+{
+  await test('terminal output limit fails the exact open attempt and reports once', async t => {
     const h = await fixture(t)
-    outputLimitedStep(h, legacy)
+    outputLimitedStep(h)
     assert.equal((await h.state()).tasks[0].status, 'in_progress')
     assert.equal((await h.mailbox()).length, 0)
     h.turnEvent('turn/end', { turn: 1, reason: { kind: 'max-tokens' } })

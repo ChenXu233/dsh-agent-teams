@@ -20,6 +20,7 @@ const stateRoot = join(workspace, '.agent-teams')
 const teamId = 'stress-matrix'
 const children = []
 const deliveries = []
+const residencies = new Map()
 const failures = []
 const failDeliveryCount = new Map()
 let childSeq = 0
@@ -107,24 +108,22 @@ function mountRuntime() {
       },
     },
     subagents: {
-      registerContinuableSetup() {
-        return () => {}
-      },
       getProvider(name) {
         if (name !== 'spawn') return undefined
-        return { prepareContinuable() {}, capabilities: { persona: true, toolFilter: true } }
+        return { continuable: true, capabilities: { persona: true, toolFilter: true } }
       },
       list() {
         return ['spawn']
       },
-      async startContinuable(spec) {
+      async startActivation(spec) {
         const id = `stress-member-${++childSeq}`
         const child = makeAgent(id, captain.id)
         child.status = 'running'
         liveAgents.set(id, child)
         children.push({ id, label: spec.label, mode: 'continuable' })
-        deliveries.push({ childId: id, content: spec.request.prompt })
-        return { childId: id, messageId: `initial-${childSeq}` }
+        residencies.set(id, { childId: id, ancestors: [captain.id] })
+        deliveries.push({ childId: id, content: spec.prompt })
+        return { childId: id, result: Promise.resolve() }
       },
       async listChildren(parentId) {
         if (parentId !== captain.id) return []
@@ -138,24 +137,30 @@ function mountRuntime() {
       async listDescendants(parentId) {
         return this.listChildren(parentId)
       },
-      async followup(_parent, childId, content) {
-        const remaining = failDeliveryCount.get(childId) ?? 0
-        if (remaining > 0) {
-          failDeliveryCount.set(childId, remaining - 1)
-          throw new Error('injected followup failure')
-        }
-        let child = liveAgents.get(childId)
-        if (child === undefined) {
-          // Harness cold-resumes a continuable child on a waking followup.
-          child = makeAgent(childId, captain.id)
-          liveAgents.set(childId, child)
-        }
-        child.status = 'running'
-        deliveries.push({ childId, content, runtime: runtime?.generation ?? 0 })
-        return `message-${++messageSeq}`
-      },
-      async drainContinuableChildren(_parent, ids) {
-        for (const id of ids) { const child = liveAgents.get(id); if (child) { publishStatus(child, 'idle'); liveAgents.delete(id) } }
+      manager: {
+        resident: residencies,
+        async deliverPrompt(childId, content, options) {
+          const remaining = failDeliveryCount.get(childId) ?? 0
+          if (remaining > 0) {
+            failDeliveryCount.set(childId, remaining - 1)
+            throw new Error('injected followup failure')
+          }
+          let child = liveAgents.get(childId)
+          if (child === undefined) {
+            // Harness cold-resumes a continuable child on a waking delivery.
+            child = makeAgent(childId, captain.id)
+            liveAgents.set(childId, child)
+          }
+          residencies.set(childId, { childId, ancestors: [captain.id] })
+          child.status = 'running'
+          deliveries.push({ childId, content, mode: options?.delivery, runtime: runtime?.generation ?? 0 })
+          return `message-${++messageSeq}`
+        },
+        async dispose(activation) {
+          const child = liveAgents.get(activation.childId)
+          if (child) { publishStatus(child, 'idle'); liveAgents.delete(activation.childId) }
+          residencies.delete(activation.childId)
+        },
       },
       interrupt(childId) {
         const child = liveAgents.get(childId)

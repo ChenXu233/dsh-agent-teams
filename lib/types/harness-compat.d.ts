@@ -1,15 +1,14 @@
 /**
- * The audited Harness 0.1.2 / 0.1.5 / 0.1.7 / 0.2.2 subagent boundary. Keep
- * version-specific shapes here: API presence alone is not a promise of support
- * for future versions.
+ * The audited Harness 0.3 subagent boundary.
  *
- * Alpha.2 owns followup/registerContinuableSetup; Alpha.5 and rc.1 own a
- * host-only FIFO queue; 0.1.5 uses a queue/steer deliverer. Both emit
- * synchronous agent/session-start with the explicit Agent. Their public
- * sendMessage instead steers a running Agent and must never carry team jobs.
- * 0.2.2 retired the queue/deliver symbols: the same host-authored queue turn
- * lives on the runtime's manager as deliverPrompt(childId, content, options),
- * while the public facade keeps sendMessage for steering.
+ * 0.3 owns member creation through `startActivation` (the manager seeds the
+ * key, applies the pending route and composes the Agent from the preset),
+ * delivers prompts through `manager.deliverPrompt(childId, content, options)`,
+ * and admits `connection` requests through `admit()`. It no longer ships
+ * `startContinuable`, the queue/steer symbol protocol, `registerContinuableSetup`,
+ * `tools.view`, or the pre-v3 `plugin` message wrapper; this file keeps the
+ * exact 0.3 shapes in one place so the rest of the plugin reads like ordinary
+ * code.
  */
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent';
@@ -17,7 +16,7 @@ import type { ContentBlock, MessageId, MessageSource } from '@deepseek-ai/dsh-ll
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session';
 import { type MemberToolFilter } from './tool-policies.ts';
 type Setup = (childCtx: Context, child: Agent) => () => void;
-/** Version-independent creation contract; legacy-only options stay at this seam. */
+/** Creation contract of the unified activation manager. */
 export interface MemberStartSpec {
     provider: string;
     label: string;
@@ -30,11 +29,10 @@ export interface MemberStartSpec {
     };
     signal: AbortSignal;
 }
-export declare function usesManagedActivations(runtime: Context['subagents']): boolean;
 export declare function startMember(runtime: Context['subagents'], spec: MemberStartSpec): Promise<{
     childId: SessionId;
 }>;
-/** Wrap every available creation API, restoring only this plugin's own methods. */
+/** Guard the one creation API the plugin delegates through. */
 export declare function guardSubagentCreation(ctx: Context, check: (parent: Agent) => void): void;
 declare module '@deepseek-ai/dsh-llm' {
     interface MessageSourceMap {
@@ -43,17 +41,7 @@ declare module '@deepseek-ai/dsh-llm' {
         };
     }
 }
-/** Package identity a released plugin-wrapper source names on older hosts. */
-export declare const AGENT_TEAMS_PLUGIN_NAME = "@chenxu233/dsh-agent-teams";
-/**
- * First stored format generation whose migration edges admit producer-owned
- * source kinds. The released v2→v3 payload audit validates every message source
- * against a closed list of released kinds, so a stored format older than this
- * must carry a released source or the whole session becomes unreadable once a
- * newer host opens it (#160).
- */
-export declare const RELEASED_SOURCE_VOCABULARY_VERSION = 3;
-/** Source kinds this plugin mints on a host whose stored format admits them. */
+/** Source kinds this plugin mints; the running host's vocabulary merge admits them. */
 export type AgentTeamsSource = {
     readonly kind: 'agent-teams';
 } | {
@@ -61,90 +49,31 @@ export type AgentTeamsSource = {
     readonly goal?: string;
     readonly profile?: string;
 };
-/** Anything that exposes the stored format generation on its live session header. */
-export interface SessionFormatBearer {
-    readonly session?: {
-        readonly header?: {
-            readonly version?: unknown;
-        };
-    } | undefined;
-}
+/** Source for one AgentTeams-authored message. */
+export declare function agentTeamsSource(modern: AgentTeamsSource): MessageSource;
 /**
- * Stored format generation observed on a live session, when the host exposes it.
- *
- * The module constant is only a fallback: a plugin can resolve a *nested*
- * `@deepseek-ai/dsh-session` copy that belongs to a different host generation
- * than the process loading it (a profile whose lockfile pins the DSH package
- * line, a Desktop shell with an embedded core, a duplicated store). That copy
- * then reports the wrong generation — 0 on a v4 host — which selects the
- * retired `plugin` wrapper and makes every durable AgentTeams message fail the
- * host's own admission check (#236). The live session header belongs to the
- * host that persists the message, so it outranks the resolved module.
+ * Run the listener for every Agent created after this call and for every Agent
+ * already in the registry. 0.3 dispatches `agent/created` through the new
+ * Agent's scope, so the listener is global: the plugin context is a sibling of
+ * that Agent, not one of its ancestors.
  */
-export declare function observedSessionFormatVersion(subject?: SessionFormatBearer): number | undefined;
-/**
- * Stored session format generation of the running host; 0 when neither the live
- * session nor the resolved module exposes one.
- * @param observed - a live session observation; preferred over the module constant.
- */
-export declare function hostSessionFormatVersion(observed?: number): number;
-/**
- * Source for one AgentTeams-authored message on the running host.
- *
- * Current hosts mint producer-owned kinds: the Harness documents message
- * sources as a merge-extensible vocabulary without a catch-all, so this plugin
- * declares its own. Hosts that still store a pre-v3 generation are a different
- * contract — their released v2→v3 migration rejects any source outside the
- * released vocabulary, which is exactly how a plugin kind written on an older
- * supported host poisons its session log for every later host. On those hosts
- * the released plugin wrapper is used instead; the goal and profile already
- * travel in the message text.
- * @param modern - the producer-owned source to use where the host admits it.
- * @param observed - the live session's stored format generation, when callers
- * have the owning agent at hand. Never trust the resolved module alone: on a
- * host whose profile pins another DSH line it reports a retired generation and
- * the v4 writer rejects the wrapper (#236).
- * @returns a source accepted by the running host and by its migration chain.
- */
-export declare function agentTeamsSource(modern: AgentTeamsSource, observed?: number): MessageSource;
-/**
- * 0.1.6 moved startup admission to serial agent/created. Older created events
- * have no source and precede session-start; ignore those until the old hook.
- * Keep the removed event's type confined to this audited compatibility seam.
- */
-export declare function onAgentReady(ctx: Context, listener: (agent: Agent, vetoable: boolean) => void): () => void;
+export declare function onAgentReady(ctx: Context, listener: (agent: Agent) => void): () => void;
 /** Read child-owned history, excluding any descriptor inherited from a parent. */
 export declare function sessionOwnEvents(session: Session): readonly SessionEvent[];
-/** Legacy hosts log each chunk separately; current hosts embed the committed stream. */
+/** Turn whose committed stream ended on the output-token limit, when one did. */
 export declare function outputLimitTurn(event: SessionEvent): number | undefined;
 /** Install before the first request, including cold resume, with HMR cleanup. */
 export declare function installContinuableMemberSetup(ctx: Context, setup: Setup): void;
 /** Queue a distinct host-authored turn; never substitute model-message steer. */
 export declare function queueMemberPrompt(runtime: Context['subagents'], parent: Agent, childId: SessionId, content: ContentBlock[], signal: AbortSignal): Promise<MessageId>;
 /** Coordination joins the nearest step, including waking an idle/cold child. */
-export declare function steerMemberPrompt(runtime: Context['subagents'], parent: Agent, childId: SessionId, content: ContentBlock[], signal: AbortSignal, live?: Agent): Promise<MessageId>;
+export declare function steerMemberPrompt(runtime: Context['subagents'], parent: Agent, childId: SessionId, content: ContentBlock[], signal: AbortSignal): Promise<MessageId>;
 /**
- * Guard all resumable delivery paths, preserving the native service receiver.
- *
- * The sender is absent on the 0.2.2 manager path (deliverPrompt addresses a
- * child id, not a parent Agent), so the retirement check receives the target
- * first and the sender only when the boundary has one.
+ * Guard the resumable delivery path, preserving the native service receiver.
+ * The manager addresses a child id, not a parent Agent, so the retirement
+ * check receives only the target.
  */
-export declare function guardSubagentDelivery(ctx: Context, isRetired: (targetId: SessionId, sender?: Agent) => Promise<boolean>): void;
-/**
- * Names the host's `tools.restrict()` would admit for this agent's layer
- * chain, or undefined when the host does not expose its registry view.
- *
- * 0.1.5-rc.1 through 0.2.2 kept a private `view(scope).restrictableNames`
- * behind a hard "unknown global tool" rejection, so the spawn path pre-checked
- * its filter against it. 0.3.0 deletes `view` (the registry splits into
- * `visible`/`names`/`registered`) and validates `allow` only, so a denied
- * name that no provider offers is legal. The probe therefore returns undefined
- * there and the verbatim list is forwarded as-is — the correct trade, since
- * inferring a restrictable set from the root registry could silently drop a
- * deny entry that still matters on the child.
- */
-export declare function restrictableToolNames(agent: Agent): ReadonlySet<string> | undefined;
+export declare function guardSubagentDelivery(ctx: Context, isRetired: (targetId: SessionId) => Promise<boolean>): void;
 /**
  * Member `toolFilter` for one spawn. Captain-only names are registered by
  * this plugin itself and always resolvable; the depth-related entries name
@@ -156,21 +85,19 @@ export declare function restrictableToolNames(agent: Agent): ReadonlySet<string>
  * Depth enforcement itself does not depend on these names —
  * installMemberDelegationGuard bounds descendant creation by parent chain.
  *
- * This is the legacy filter of a member without a configured tool policy; a
+ * This is the filter of a member without a configured tool policy; a
  * selected policy resolves through `resolveMemberToolFilter` instead (#59).
  */
-export declare function memberToolFilter(maxDepth: number | undefined, knownTools: ReadonlySet<string> | undefined): MemberToolFilter;
+export declare function memberToolFilter(maxDepth: number | undefined): MemberToolFilter;
 /**
  * Start one member, dropping only the built-in filter names the host reports
  * as unknown and retrying.
  *
- * Resolving the filter against the registry view ({@link memberToolFilter})
- * only covers hosts that expose one. A rejected filter still leaves the member
- * without a session for the lifetime of the team, so the start must survive the
- * cases that resolution cannot see — no registry view, a name that is known but
- * not restrictable, a composition that mounted differently than expected. The
- * host names the offenders in its rejection, so the relaxable ones are removed
- * and the start retried.
+ * A rejected filter leaves the member without a session for the lifetime of
+ * the team, so the start must survive the cases registry resolution cannot
+ * see — a name that is known but not restrictable, a composition that mounted
+ * differently than expected. The host names the offenders in its rejection,
+ * so the relaxable ones are removed and the start retried.
  *
  * Only `relaxableDeny` names may be dropped, and only from `deny`. The default
  * is exactly the built-in captain-only and depth entries (#163/#164); a name an
@@ -186,6 +113,6 @@ export declare function memberToolFilter(maxDepth: number | undefined, knownTool
  * @returns the started member.
  */
 export declare function startMemberWithLenientFilter<T>(start: (filter: MemberToolFilter) => Promise<T>, filter: MemberToolFilter, relaxableDeny?: readonly string[]): Promise<T>;
-/** Targeted recursive cancellation renamed with the unified activation manager. */
+/** Targeted recursive cancellation through the activation manager registry. */
 export declare function drainMemberChildren(runtime: Context['subagents'], parent: Agent, ids: readonly SessionId[]): Promise<void>;
 export {};
