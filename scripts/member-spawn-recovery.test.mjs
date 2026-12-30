@@ -12,19 +12,10 @@ import { CAPTAIN_TOOL_NAMES } from '../lib/tool-names.js'
  *
  * `memberToolFilter` resolves the depth entries against the host's registry view, which
  * covers the compositions that expose one. This pins the recovery path underneath it for
- * everything that resolution cannot see — no registry view, a name that is known but not
- * restrictable, a mounting difference — and it reproduces the host message shape verbatim
- * so the contract stays pinned to it:
- * `tools.restrict() names unknown global tool "x"; known global tools: …`.
- */
-const hostRejection = names => new Error(
-  `tools.restrict() names unknown global tool${names.length > 1 ? 's' : ''} ${names.map(name => `"${name}"`).join(', ')}; known global tools: ${CAPTAIN_TOOL_NAMES.join(', ')}`,
-)
-
-/**
- * 0.3.0 renamed the report to "inherited" and validates `allow` only: a denied
- * name no longer has to resolve. The recovery parser reads both wordings, so a
- * host that still rejects a denied depth entry relaxes it the same way.
+ * everything that resolution cannot see — a name that is known but not restrictable, a
+ * mounting difference — and it reproduces the host message shape verbatim so the contract
+ * stays pinned to it:
+ * `tools.restrict() names unknown inherited tool "x"; known inherited tools: …`.
  */
 const inheritedRejection = names => new Error(
   `tools.restrict() names unknown inherited tool${names.length > 1 ? 's' : ''} ${names.map(name => `"${name}"`).join(', ')}; known inherited tools: ${CAPTAIN_TOOL_NAMES.join(', ')}`,
@@ -35,7 +26,7 @@ test('a member start drops the names the host rejects and succeeds', async t => 
     const attempts = []
     const result = await startMemberWithLenientFilter(async filter => {
       attempts.push([...filter.deny])
-      if (attempts.length === 1) throw hostRejection(['subagent', 'send_message'])
+      if (attempts.length === 1) throw inheritedRejection(['subagent', 'send_message'])
       return { childId: 'child' }
     }, { deny: [...CAPTAIN_TOOL_NAMES, 'subagent', 'send_message'] })
     assert.deepEqual(result, { childId: 'child' })
@@ -47,7 +38,7 @@ test('a member start drops the names the host rejects and succeeds', async t => 
     const attempts = []
     await startMemberWithLenientFilter(async filter => {
       attempts.push([...filter.deny])
-      if (attempts.length === 1) throw hostRejection(['subagent'])
+      if (attempts.length === 1) throw inheritedRejection(['subagent'])
       return 'ok'
     }, { deny: [...CAPTAIN_TOOL_NAMES, 'subagent'] })
     assert.deepEqual(attempts[1], [...CAPTAIN_TOOL_NAMES])
@@ -57,8 +48,8 @@ test('a member start drops the names the host rejects and succeeds', async t => 
     const attempts = []
     const result = await startMemberWithLenientFilter(async filter => {
       attempts.push([...filter.deny])
-      if (filter.deny.includes('subagent')) throw hostRejection(['subagent'])
-      if (filter.deny.includes('send_message')) throw hostRejection(['send_message'])
+      if (filter.deny.includes('subagent')) throw inheritedRejection(['subagent'])
+      if (filter.deny.includes('send_message')) throw inheritedRejection(['send_message'])
       return 'ok'
     }, { deny: [...CAPTAIN_TOOL_NAMES, 'subagent', 'send_message'] })
     assert.equal(result, 'ok')
@@ -72,16 +63,6 @@ test('a member start drops the names the host rejects and succeeds', async t => 
     assert.equal(calls, 1)
   })
 
-  await t.test('the 0.3.0 "unknown inherited tool" wording relaxes the same way', async () => {
-    const attempts = []
-    const result = await startMemberWithLenientFilter(async filter => {
-      attempts.push([...filter.deny])
-      if (attempts.length === 1) throw inheritedRejection(['subagent', 'send_message'])
-      return 'ok'
-    }, { deny: [...CAPTAIN_TOOL_NAMES, 'subagent', 'send_message'] })
-    assert.equal(result, 'ok')
-    assert.deepEqual(attempts.at(-1), [...CAPTAIN_TOOL_NAMES])
-  })
 })
 
 test('a member start that failed for another reason still surfaces', async t => {
@@ -105,12 +86,12 @@ test('a member start that failed for another reason still surfaces', async t => 
 
   await t.test('a rejection that names no name already in the filter does not loop forever', async () => {
     await assert.rejects(
-      startMemberWithLenientFilter(async () => { throw hostRejection(['some_other_tool']) }, { deny: [...CAPTAIN_TOOL_NAMES] }),
-      /unknown global tool/,
+      startMemberWithLenientFilter(async () => { throw inheritedRejection(['some_other_tool']) }, { deny: [...CAPTAIN_TOOL_NAMES] }),
+      /unknown inherited tool/,
     )
   })
 
-  await t.test('an allow-list rejection is never relaxed, on either wording', async () => {
+  await t.test('an allow-list rejection is never relaxed', async () => {
     // 0.3.0 validates `allow` only. Dropping a denied name cannot fix that
     // report, and loosening an allowed set would change the owner's policy.
     await assert.rejects(
