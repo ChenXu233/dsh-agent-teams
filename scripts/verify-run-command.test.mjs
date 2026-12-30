@@ -31,14 +31,13 @@ function makeFakeCtx(options = {}) {
   const registeredRoutes = []
   const base = {
     logger: options.logger ?? { info() {}, warn() {}, error() {} },
-    agents: { get: (id) => (options.agents?.[id] ?? undefined) },
+    agents: { get: (id) => (options.agents?.[id] ?? undefined), list: () => [] },
     commands: {
       list: (agent) => (options.commandList ? options.commandList(agent) : []),
       execute: (agent, line, attachments, signal) => (options.commandExecute ? options.commandExecute(agent, line, attachments, signal) : undefined),
     },
     subagents: options.subagents ?? {
-      async followup(parent, childId, content) { return 'msg-stub' },
-      registerContinuableSetup() { return () => undefined },
+      manager: { async deliverPrompt() { return 'msg-stub' } },
     },
     llm: { listProviders: () => [], listModels: async () => [], resolveCallConfig: async (config) => config },
     systemPrompt: { section: () => () => undefined, getSectionOrder: () => 100 },
