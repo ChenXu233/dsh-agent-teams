@@ -149,10 +149,12 @@ export function apply(ctx) {
     record({ event: 'stability-reassign-passed', sameMember: true, staleInputExcluded: true });
     const liveWorker = ctx.agents.get(workerId);
     const start = (parent, label) => {
-      const request = { parent, prompt: [{ type: 'text', text: label }], maxDepth: 3, agentOptions: { provider: 'runtime-lab', model: 'fixture-model' } };
-      const signal = new AbortController().signal;
-      if (typeof ctx.subagents.startActivation === 'function') return ctx.subagents.startActivation.call(ctx.subagents, { delivery: 'caller', provider: 'spawn', label, ...request, signal });
-      return ctx.subagents.startContinuable.call(ctx.subagents, { delivery: 'caller', provider: 'spawn', label, request, signal });
+      return ctx.subagents.startActivation.call(ctx.subagents, {
+        delivery: 'parent', provider: 'spawn', label, parent,
+        prompt: [{ type: 'text', text: label }], maxDepth: 3,
+        agentOptions: { provider: 'runtime-lab', model: 'fixture-model' },
+        signal: new AbortController().signal,
+      });
     };
     const grandchild = await start(liveWorker, 'historical-nested-branch');
     const sibling = await start(captain.agent, 'unrelated-sibling');
@@ -170,16 +172,13 @@ export function apply(ctx) {
     assert.ok(siblingAgent.status === 'running', `unrelated sibling must survive selected teardown (status=${siblingAgent.status})`);
     const content = [{ type: 'text', text: 'MUST_NOT_RESUME_ARCHIVED_MEMBER' }], signal = new AbortController().signal;
     const runtime = ctx.subagents;
-    const retiredDelivery = typeof runtime.manager?.deliverPrompt === 'function'
-      ? () => runtime.manager.deliverPrompt(workerId, content, { source: { kind: 'user' }, signal, delivery: 'queue' })
-      : typeof runtime.followup === 'function' ? () => runtime.followup(captain.agent, workerId, content, { source: { kind: 'user' }, signal })
-      : typeof runtime[Symbol.for('dsh.subagent.deliverPrompt')] === 'function' ? () => runtime[Symbol.for('dsh.subagent.deliverPrompt')](captain.agent, workerId, content, { kind: 'user' }, signal, 'queue')
-      : () => runtime[Symbol.for('dsh.subagent.queuePrompt')](captain.agent, workerId, content, { kind: 'user' }, signal);
+    const retiredDelivery = () => runtime.manager.deliverPrompt(workerId, content, { source: { kind: 'user' }, signal, delivery: 'queue' });
     await assert.rejects(retiredDelivery, /retired/);
     assert.equal(requests.filter(r => r.sessionId !== captainId && r.sessionId !== sibling.childId).length, callsBefore);
-    const targetedDrain = ctx.subagents.drainChildren ?? ctx.subagents.drainContinuableChildren;
-    if (typeof targetedDrain === 'function') await targetedDrain.call(ctx.subagents, captain.agent, [sibling.childId]);
-    else for (const id of [sibling.childId]) ctx.subagents.interrupt?.(id, { kind: 'ancestor', agent: captain.agent });
+    // The registry path of the targeted drain is pinned by harness-compat-tdd
+    // and by the team delete above; here the host interrupt contract is probed
+    // directly, which the drain itself falls back to.
+    for (const id of [sibling.childId]) ctx.subagents.interrupt?.(id, { kind: 'ancestor', agent: captain.agent });
     await captain.agent.whenIdle();
     record({ event: 'stability-archive-passed', pendingMessagesCleared: 32, descendantsStopped: true, siblingPreserved: true, retiredResumeRejected: true });
     const beforeBatchRequests = requests.filter(r => r.sessionId !== captainId).length;

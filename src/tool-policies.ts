@@ -7,11 +7,11 @@
  * choose an existing policy — it can never submit raw allow/deny lists or
  * invent one at runtime.
  *
- * One pure resolver turns the selection into the immutable effective filter
- * that is persisted on the member (`toolPolicy` + `toolFilter`) and handed to
- * the existing `startContinuable({ toolFilter })` seam, which hides the named
- * tools from the child's schemas and rejects their execution. This is tool
- * visibility / invocation policy for global tools, not an OS sandbox.
+* One pure resolver turns the selection into the immutable effective filter
+* that is persisted on the member (`toolPolicy` + `toolFilter`) and handed to
+ * the managed activation, whose `tools.restrict()` hides the named tools from
+ * the child's schemas and rejects their execution. This is tool visibility /
+ * invocation policy for global tools, not an OS sandbox.
  *
  * Invariants (issue #59):
  * 1. the captain-only deny list always applies and cannot be undone by a
@@ -61,8 +61,6 @@ export interface MemberToolFilter {
 export interface ToolPolicyContext {
   /** Member delegation depth cap; `0` denies the host delegation tools when they exist. */
   maxDepth?: number
-  /** Names the host's `tools.restrict()` would admit, or undefined without a registry view. */
-  knownTools?: ReadonlySet<string>
 }
 
 /** Trim, drop blanks, and de-duplicate names, preserving first-seen order. */
@@ -196,18 +194,16 @@ export function requireToolPolicy(policies: Record<string, MemberToolPolicy>, id
 /**
  * Turn a selected policy (or no policy) into the immutable effective filter.
  *
- * Without `knownTools` the host's delegation names are forwarded verbatim, as
- * before #163: the spawn retry drops whatever the host reports unknown.
  * @param policy - the normalized policy, or undefined for the legacy behavior.
- * @param context - depth cap and the host's restrictable-name view.
- * @returns the effective filter handed to `startContinuable`.
+ * @param context - the depth cap.
+ * @returns the effective filter handed to the managed activation.
  */
 export function resolveMemberToolFilter(policy: MemberToolPolicy | undefined, context: ToolPolicyContext = {}): MemberToolFilter {
   if (policy !== undefined && policy.allow === undefined && policy.deny === undefined) {
     throw new Error('a tool policy must declare "allow" and/or "deny"')
   }
   const depthDeny = context.maxDepth === 0
-    ? DEPTH_DENY_TOOLS.filter(name => context.knownTools === undefined || context.knownTools.has(name))
+    ? [...DEPTH_DENY_TOOLS]
     : []
   const deny = dedupeToolNames([...(policy?.deny ?? []), ...CAPTAIN_TOOL_NAMES, ...depthDeny])
   if (policy?.allow === undefined) return { deny }

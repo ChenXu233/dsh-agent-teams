@@ -279,9 +279,9 @@ export declare function memberWelcome(team: TeamState, memberName: string): stri
  * @param signal - caller cancellation, forwarded to the start.
  * @param initialPrompt - first turn text; the welcome message when omitted.
  * @param resolvedFilter - the member's effective tool filter (a selected
- *   policy, or the legacy captain-only filter when the member has none). The
- *   caller resolves it so `spawnMember` forwards exactly one immutable filter
- *   to `startContinuable`.
+*   policy, or the legacy captain-only filter when the member has none). The
+*   caller resolves it so `spawnMember` forwards exactly one immutable filter
+ *   to the managed activation.
  * @param relaxableDeny - deny names the lenient retry may drop for this
  *   member; the caller narrows it for a policy member so a name the owner
  *   declared is never silently removed.

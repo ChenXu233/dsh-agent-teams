@@ -36,10 +36,11 @@ import { installMemberContextWatchdog, resolveMemberContextBudget, resolveMember
 export const PERSONA_PROTOCOL_MAX_CHARS = 400
 
 /**
- * Restore the SessionId brand on a value that round-tripped through the
- * durable team file. The brand is erased by JSON serialization; the value
- * originated from `startContinuable`/`agent.id`, so this cast is the boundary
- * restoration, not a new assertion.
+* Restore the SessionId brand on a value that round-tripped through the
+* durable team file. The brand is erased by JSON serialization; the value
+ * originated from the managed activation/`agent.id`, so this cast is the
+ * boundary
+* restoration, not a new assertion.
  */
 function brandedSessionId(value: string): SessionId {
   return value as SessionId
@@ -1123,9 +1124,9 @@ Do not start work until the scheduler or captain assigns a task in this turn.`
  * @param signal - caller cancellation, forwarded to the start.
  * @param initialPrompt - first turn text; the welcome message when omitted.
  * @param resolvedFilter - the member's effective tool filter (a selected
- *   policy, or the legacy captain-only filter when the member has none). The
- *   caller resolves it so `spawnMember` forwards exactly one immutable filter
- *   to `startContinuable`.
+*   policy, or the legacy captain-only filter when the member has none). The
+*   caller resolves it so `spawnMember` forwards exactly one immutable filter
+ *   to the managed activation.
  * @param relaxableDeny - deny names the lenient retry may drop for this
  *   member; the caller narrows it for a policy member so a name the owner
  *   declared is never silently removed.
@@ -1144,10 +1145,10 @@ export async function spawnMember(
   resolvedFilter?: MemberToolFilter,
   relaxableDeny?: readonly string[],
 ): Promise<void> {
-  // Fail loud at the first use: provider registration is a sibling plugin's
-  // effect and may settle after this plugin mounts. Capability checks here
-  // mirror what startContinuable would reject, with an actionable error.
-  const provider = ctx.subagents.getProvider(config.provider)
+ // Fail loud at the first use: provider registration is a sibling plugin's
+ // effect and may settle after this plugin mounts. Capability checks here
+  // mirror what the managed activation would reject, with an actionable error.
+ const provider = ctx.subagents.getProvider(config.provider)
   if (provider === undefined) {
     // 0.2.2 dropped the provider list from the public facade; name what is
     // available only when the host still offers it.
@@ -1157,16 +1158,12 @@ export async function spawnMember(
       + 'check that the subagent provider row (e.g. subagent-spawn) is mounted in the composition',
     )
   }
-  // 0.2.2 selected local activation with `prepareContinuable()`; 0.3.0 removes
-  // that method and its request/spec types, declaring `continuable: true` on
-  // the provider instead (the manager now owns seeding and creation). Read both
-  // structurally: the removed method is not in the 0.3.0 declarations, and the
-  // flag is absent from every 0.2.2 provider.
-  const declaresContinuable = (provider as unknown as { continuable?: unknown }).continuable === true
-    || (provider as unknown as { prepareContinuable?: unknown }).prepareContinuable !== undefined
-  if (!declaresContinuable) {
-    throw new Error(`agent-teams: provider "${config.provider}" does not support continuable members`)
-  }
+  // 0.3 requires the provider to declare `continuable: true`: the manager owns
+  // seeding and creation, and a provider without the flag cannot host a
+  // durable member.
+  if ((provider as unknown as { continuable?: unknown }).continuable !== true) {
+   throw new Error(`agent-teams: provider "${config.provider}" does not support continuable members`)
+ }
   const label = `${MEMBER_LABEL_PREFIX}${team.id}:${member.name}`
   // The legacy filter of a member without a configured tool policy: the
   // captain-only deny list plus the depth entries this host registers.
