@@ -1,59 +1,41 @@
-// Issue #236 regression: the stored session format must be observed on the
-// running host, not read back from a nested `@deepseek-ai/dsh-session` copy.
+// Issue #236 regression, on the 0.3-only boundary.
 //
-// A profile can resolve the plugin's own DSH package line while the process
-// loading it runs another generation (pinned lockfile, Desktop shell with an
-// embedded core, duplicated store). That copy reported SESSION_FORMAT_VERSION 0
-// on a v4 host, so `agentTeamsSource()` selected the retired `plugin` wrapper
-// and the host's writer rejected every durable AgentTeams message:
-//
-//     format v4 message requires a producer-owned source kind
-//
-// These cases pin the contract in both directions: a live v4 header outranks
-// the resolved module, a pre-v3 header still gets the released wrapper, and a
-// host that exposes no header version keeps the old fallback.
+// The original bug chose between a released `plugin` wrapper and the modern
+// source from a resolved DSH module constant that could go stale in a pinned
+// profile. The 0.3 refactor removed the choice entirely: agentTeamsSource()
+// passes the modern kind through unconditionally, so a stale module copy can
+// no longer flip the wrapper. These cases pin the surviving contract:
+// the modern and command kinds round-trip untouched, and the two real call
+// sites (captain steering, the /agent-teams gesture boundary) stamp sources
+// through that single path.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { agentTeamsSource, hostSessionFormatVersion, observedSessionFormatVersion } from '../lib/harness-compat.js'
+import { agentTeamsSource } from '../lib/harness-compat.js'
 import { steerCaptainReport } from '../lib/members.js'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 
-const releasedWrapper = { kind: 'plugin', plugin: '@chenxu233/dsh-agent-teams' }
 const modern = { kind: 'agent-teams' }
 const command = { kind: 'agent-teams-command', goal: 'report on the plugin' }
-const captain = version => ({ session: { header: { version } }, steer() {} })
 
-await test('a live v4 session outranks a stale resolved module constant', () => {
-  const agent = captain(4)
-  assert.equal(observedSessionFormatVersion(agent), 4)
-  assert.equal(hostSessionFormatVersion(observedSessionFormatVersion(agent)), 4)
-  assert.deepEqual(agentTeamsSource(modern, observedSessionFormatVersion(agent)), modern)
-  assert.deepEqual(agentTeamsSource(command, observedSessionFormatVersion(agent)), command)
+await test('sources pass through unconditionally, with no format negotiation', () => {
+  assert.deepEqual(agentTeamsSource(modern), modern)
+  assert.deepEqual(agentTeamsSource(command), command)
 })
 
-await test('a pre-v3 session keeps the released plugin wrapper', () => {
-  assert.deepEqual(agentTeamsSource(modern, observedSessionFormatVersion(captain(2))), releasedWrapper)
-})
-
-await test('an absent observation falls back to the resolved module, unchanged', () => {
-  assert.equal(observedSessionFormatVersion(undefined), undefined)
-  assert.equal(observedSessionFormatVersion({}), undefined)
-  assert.equal(observedSessionFormatVersion({ session: {} }), undefined)
-  assert.equal(observedSessionFormatVersion({ session: { header: {} } }), undefined)
-  assert.equal(observedSessionFormatVersion({ session: { header: { version: 'v4' } } }), undefined)
-  const fallback = hostSessionFormatVersion()
-  assert.deepEqual(
-    agentTeamsSource(modern, undefined),
-    fallback >= 3 ? modern : releasedWrapper,
-  )
-})
-
-await test('a captain report through a real call site uses the live header', () => {
+await test('a captain report through a real call site stamps the modern source', () => {
   const steered = []
-  const live = {
-    session: { header: { version: 4 } },
-    steer(message) { steered.push(message) },
-  }
-  assert.equal(steerCaptainReport(live, 'member-1', 'done'), true)
+  const captain = { steer(message) { steered.push(message) } }
+  assert.equal(steerCaptainReport(captain, 'member-1', 'done'), true)
   assert.equal(steered.length, 1)
   assert.deepEqual(steered[0].source, modern)
+})
+
+await test('the /agent-teams gesture boundary stamps the command source', async () => {
+  const { installAgentTeamsGestureBoundary } = await import('../lib/command.js')
+  let listener
+  installAgentTeamsGestureBoundary({ on(event, callback) { assert.equal(event, 'agent/pre-step'); listener = callback } })
+  const messages = [createUserMessage({ content: [{ type: 'text', text: '/agent-teams inspect this task' }], source: { kind: 'user' } })]
+  const result = await listener({ agent: { session: { header: { version: 4 } } }, messages, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages }))
+  assert.equal(result.kind, 'enter')
+  assert.equal(result.messages.at(-1).source.kind, 'agent-teams-command')
 })

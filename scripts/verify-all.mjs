@@ -32,7 +32,7 @@ export const phases = [
   { name: 'stability seams', script: 'scripts/stability-tdd.mjs' },
   { name: 'unit: regression issues', tests: [
     'scripts/issue-188.test.mjs', 'scripts/issue-189.test.mjs', 'scripts/issue-205.test.mjs',
-    'scripts/issue-234.test.mjs', 'scripts/issue-236.test.mjs', 'scripts/issue-236-stale-module.test.mjs',
+    'scripts/issue-234.test.mjs', 'scripts/issue-236.test.mjs',
     'scripts/issue-262.test.mjs',
   ] },
   { name: 'unit: quality gates', tests: [
