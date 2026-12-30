@@ -54,11 +54,8 @@ function makeFakeCtx() {
   const registered = new Map()
   const ctx = {
     logger: { info() {}, warn() {}, error() {}, debug() {} },
-    agents: { get: () => undefined },
-    subagents: {
-      async followup() { return 'msg-stub' },
-      registerContinuableSetup() { return () => undefined },
-    },
+    agents: { get: () => undefined, list: () => [] },
+    subagents: { manager: { async deliverPrompt() { return 'msg-stub' } } },
     commands: { list: () => [], execute: () => undefined },
     llm: { listProviders: () => [], listModels: async () => [], resolveCallConfig: async (config) => config },
     systemPrompt: { section: () => () => undefined, getSectionOrder: () => 100 },

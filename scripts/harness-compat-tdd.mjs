@@ -7,40 +7,41 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import { SubagentRuntime } from '@deepseek-ai/dsh-subagent'
-import { guardSubagentDelivery, installContinuableMemberSetup, memberToolFilter, queueMemberPrompt, restrictableToolNames, sessionOwnEvents, steerMemberPrompt } from '../lib/harness-compat.js'
-import { installMemberSelectionRuntime, spawnMember } from '../lib/members.js'
+import { SubagentError, SubagentRuntime } from '@deepseek-ai/dsh-subagent'
+import { startMember, startMemberWithLenientFilter, guardSubagentCreation, guardSubagentDelivery, installContinuableMemberSetup, memberToolFilter, onAgentReady, queueMemberPrompt, sessionOwnEvents, steerMemberPrompt, drainMemberChildren } from '../lib/harness-compat.js'
+import { installMemberSelectionRuntime, installMemberDelegationGuard, spawnMember } from '../lib/members.js'
 import { createTeamDir } from '../lib/state.js'
 import { CAPTAIN_TOOL_NAMES } from '../lib/tool-names.js'
 
-const queueKey = Symbol.for('dsh.subagent.queuePrompt')
-const deliverKey = Symbol.for('dsh.subagent.deliverPrompt')
 const signal = new AbortController().signal
 const source = { kind: 'agent-teams' }
 const content = [{ type: 'text', text: 'next distinct turn' }]
 
 function scope(extra = {}) {
   const listeners = new Map()
+  const globalListeners = new Map()
   const effects = []
   const ctx = {
     agents: { list: () => [] },
-    ...extra, listeners,
-    logger: { warn() {} },
-    on(name, fn) {
-      const set = listeners.get(name) ?? new Set()
-      listeners.set(name, set)
+    ...extra, listeners, globalListeners,
+    logger: { info() {}, warn() {} },
+    on(name, fn, options) {
+      const target = options?.global === true ? globalListeners : listeners
+      const set = target.get(name) ?? new Set()
+      target.set(name, set)
       set.add(fn)
       return () => set.delete(fn)
     },
     effect(setup) { const dispose = setup(); effects.push(dispose); return dispose },
     emit(name, payload) { for (const fn of [...listeners.get(name) ?? []]) fn(payload) },
+    emitGlobal(name, payload) { for (const fn of [...globalListeners.get(name) ?? []]) fn(payload) },
     dispose() { for (const dispose of effects.splice(0).reverse()) dispose() },
   }
   return ctx
 }
 
-function modernRuntime() {
-  return { [deliverKey]() {}, sendMessage() {} }
+function managedRuntime() {
+  return { manager: { async deliverPrompt() {} }, sendMessage() {} }
 }
 
 function child({ workspace = process.cwd(), effort, inherited = false } = {}) {
@@ -52,13 +53,19 @@ function child({ workspace = process.cwd(), effort, inherited = false } = {}) {
     id: 'member-id', status: 'idle', whenIdle: async () => {},
     cancel() {},
     followup() {},
+    inject() {},
+    inbox: { nextStep: [] },
     options: { provider: 'primary', model: 'model', reasoningEffort: effort },
     session: { header: { cwd: workspace, parentSession: 'captain' }, ownEvents: () => inherited ? [] : [descriptor] },
-    // Harness 0.2.2 owns the step route on Agent.model.
+    // Harness 0.3 owns the step route on Agent.model.
     modelSelection: undefined,
     model: { select(value) { agent.modelSelection = value } },
   }
-  agent.ctx = scope() // Harness 0.1.5 no longer exposes Context.agent.
+  // Member setups restrict tools and add the persona section on this scope.
+  agent.ctx = scope({
+    tools: { restrict: () => () => {} },
+    systemPrompt: { section: () => () => {}, getSectionOrder: () => 0 },
+  }) // Harness 0.1.5 no longer exposes Context.agent.
   return agent
 }
 
@@ -66,7 +73,7 @@ async function selection(agent) {
   for (const assemble of agent.ctx.listeners.get('system-prompt/assemble') ?? []) {
     await assemble({}, {}, async () => ({ variables: {} }))
   }
-  // 0.2.2 writes the route through Agent.model.select(); the request listener
+  // 0.3 writes the route through Agent.model.select(); the request listener
   // chain only re-asserts it against blanket policies.
   return agent.modelSelection ?? requestSelection(agent)
 }
@@ -80,7 +87,29 @@ async function requestSelection(agent) {
   return config
 }
 
-await test('native SubagentRuntime exposes the 0.2.2 manager delivery and retirement guard', async t => {
+async function spawnFixture(overrides = {}) {
+  let received
+  const ctx = { subagents: {
+    getProvider: () => ({ continuable: true }),
+    startActivation: async function (spec) { assert.equal(this, ctx.subagents); received = spec; return { childId: 'child', result: Promise.resolve({}) } },
+    ...overrides,
+  } }
+  return { ctx, received: () => received }
+}
+
+const spawnTeam = captain => ({ id: 'team', name: 'Team', captainSessionId: captain.id, members: [], tasks: [], createdAt: 1, taskSeq: 0 })
+const spawnMemberDraft = () => ({ id: '', name: 'worker', role: 'engineer', joinedAt: 1, status: 'idle' })
+const spawnSelection = { provider: 'chosen', model: 'model', reasoningEffort: 'high' }
+const runSelections = { withPending: (_p, _l, _s, run) => run() }
+
+/** A live member Agent whose registry row resolves through its own ctx. */
+function memberAgent(workspace) {
+  const agent = child({ workspace })
+  agent.id = 'worker-session'
+  return agent
+}
+
+await test('native SubagentRuntime exposes the 0.3 manager delivery and retirement guard', async t => {
   const host = new Context()
   host.provide('workingDirectory', {})
   host.provide('sessionProjections', { register: async () => ({ stateOf: () => ({}) }) })
@@ -98,99 +127,108 @@ await test('native SubagentRuntime exposes the 0.2.2 manager delivery and retire
       accepted.push({ path: 'deliver', id, body, source: options.source, delivery: options.delivery })
       return 'accepted'
     },
-    async sendMessage(parent, id, body) {
-      assert.equal(this, manager)
-      accepted.push({ path: 'steer', parent, id, body })
-      return 'steered'
-    },
   }
   // Replace only the downstream manager; the real service methods keep their receiver.
   runtime.manager = manager
   const captain = { id: 'captain', session: { header: {} } }
   const ctx = scope({ subagents: runtime })
   const beforeManager = Object.getOwnPropertyDescriptor(manager, 'deliverPrompt')
-  const beforeSend = Object.getOwnPropertyDescriptor(runtime, 'sendMessage')
   guardSubagentDelivery(ctx, async id => id === 'retired')
   assert.equal(await queueMemberPrompt(runtime, captain, 'active', content, signal), 'accepted')
   assert.deepEqual(accepted[0], { path: 'deliver', id: 'active', body: content, source, delivery: 'queue' })
   await assert.rejects(queueMemberPrompt(runtime, captain, 'retired', content, signal), { code: 'NOT_RESUMABLE' })
-  await assert.rejects(runtime.sendMessage(captain, 'retired', content, { signal }), { code: 'NOT_RESUMABLE' })
-  assert.equal(await runtime.sendMessage(captain, 'unrelated', content, { signal }), 'steered')
+  await assert.rejects(steerMemberPrompt(runtime, captain, 'retired', content, signal), { code: 'NOT_RESUMABLE' })
   ctx.dispose()
   assert.deepEqual(Object.getOwnPropertyDescriptor(manager, 'deliverPrompt'), beforeManager)
-  assert.deepEqual(Object.getOwnPropertyDescriptor(runtime, 'sendMessage'), beforeSend)
-  assert.equal(await queueMemberPrompt(runtime, captain, 'retired', content, signal), 'accepted')
+  // The native direct call keeps working; the retired check is the guard's own.
+  assert.equal(await manager.deliverPrompt('retired', content, { source, signal, delivery: 'queue' }), 'accepted')
 })
 
-await test('modern queue and public messaging are both guarded, including nested HMR disposal', async () => {
+await test('modern queue and steer both carry the managed delivery, including nested HMR disposal', async () => {
   const calls = []
-  const runtime = {
-    [queueKey](...args) { assert.equal(this, runtime); calls.push(['queue', ...args]); return Promise.resolve('queued') },
-    sendMessage(...args) { assert.equal(this, runtime); calls.push(['steer', ...args]); return Promise.resolve('steered') },
+  const manager = {
+    async deliverPrompt(...args) { assert.equal(this, manager); calls.push(args); return Promise.resolve('queued') },
   }
+  const runtime = { manager, sendMessage() { assert.fail('public sendMessage is steer-only; team jobs use the manager') } }
   const captain = { id: 'captain' }
   const first = scope({ subagents: runtime })
   const second = scope({ subagents: runtime })
   guardSubagentDelivery(first, async id => id === 'retired-first')
   guardSubagentDelivery(second, async id => id === 'retired-second')
   await assert.rejects(queueMemberPrompt(runtime, captain, 'retired-first', content, signal), { code: 'NOT_RESUMABLE' })
-  await assert.rejects(runtime.sendMessage(captain, 'retired-second', content, { signal }), { code: 'NOT_RESUMABLE' })
+  await assert.rejects(steerMemberPrompt(runtime, captain, 'retired-second', content, signal), { code: 'NOT_RESUMABLE' })
   first.dispose()
   assert.equal(await queueMemberPrompt(runtime, captain, 'retired-first', content, signal), 'queued')
   second.dispose()
-  assert.equal(await queueMemberPrompt(runtime, captain, 'retired-second', content, signal), 'queued')
-  assert.ok(calls.every(([path]) => path === 'queue'))
+  assert.equal(await steerMemberPrompt(runtime, captain, 'retired-second', content, signal), 'queued')
+  assert.deepEqual(calls[0], ['retired-first', content, { source, signal, delivery: 'queue' }])
+  assert.equal(calls.at(-1)[2].delivery, 'steer')
+  assert.ok(calls.every(([, , options]) => options.delivery === 'queue' || options.delivery === 'steer'))
 })
 
-await test('unsupported queue-only or send-only contract fails explicitly', async () => {
-  const runtime = { sendMessage() { assert.fail('must never substitute steer') } }
-  assert.throws(() => installContinuableMemberSetup(scope({ subagents: runtime }), () => () => {}), /unsupported Harness/)
+await test('missing managed delivery or ownEvents fails explicitly', async () => {
+  const runtime = {}
+  await assert.rejects(queueMemberPrompt(runtime, {}, 'child', content, signal), /missing host prompt delivery/)
+  await assert.rejects(steerMemberPrompt(runtime, {}, 'child', content, signal), /missing host prompt delivery/)
   assert.throws(() => guardSubagentDelivery(scope({ subagents: runtime }), async () => false), /unsupported Harness/)
-  await assert.rejects(queueMemberPrompt(runtime, {}, 'child', content, signal), /missing host FIFO/)
-  assert.throws(() => sessionOwnEvents({ header: {} }), /missing ownEvents/)
+  assert.throws(() => sessionOwnEvents({ header: {} }), /ownEvents is not a function/,
+    'the 0.3 boundary forwards to the native session API without a fallback shim')
 })
 
-await test('legacy session history excludes its inherited prefix; modern uses ownEvents receiver', () => {
-  const inherited = { type: 'subagent/descriptor', data: { label: 'foreign' } }
+await test('own history reads session.ownEvents and the inherited seed prefix stays excluded', () => {
   const own = { type: 'subagent/descriptor', data: { label: 'member' } }
-  assert.deepEqual(sessionOwnEvents({ header: { seedLength: 1 }, events: [inherited, own] }), [own])
-  const session = { header: {}, ownEvents() { assert.equal(this, session); return [own] } }
-  assert.deepEqual(sessionOwnEvents(session), [own])
+  const session = { header: { seedLength: 1 }, ownEvents() { assert.equal(this, session); return [own] } }
+  assert.deepEqual(sessionOwnEvents(session), [own],
+    'ownEvents already excludes the parent-inherited descriptor prefix')
 })
 
-await test('synchronous modern setup selects the first request, deduplicates events, and disposes for HMR', async () => {
-  const ctx = scope({ subagents: modernRuntime() })
+await test('onAgentReady subscribes globally and its disposer removes only that listener', () => {
+  const ctx = scope()
+  const seen = []
+  const stop = onAgentReady(ctx, agent => seen.push(agent.id))
+  const agent = child()
+  ctx.emit('agent/created', { agent, source: 'startup' })
+  assert.deepEqual(seen, [], 'a scoped dispatch must not reach the global listener')
+  ctx.emitGlobal('agent/created', { agent, source: 'startup' })
+  assert.deepEqual(seen, ['member-id'], 'the global agent/created listener observes the new Agent')
+  stop()
+  ctx.emitGlobal('agent/created', { agent, source: 'startup' })
+  assert.deepEqual(seen, ['member-id'])
+})
+
+await test('synchronous 0.3 setup selects the first request, deduplicates events, and disposes for HMR', async () => {
+  const ctx = scope({ subagents: managedRuntime() })
   const bridge = installMemberSelectionRuntime(ctx, '.agent-teams')
   const agent = child()
   await bridge.withPending('captain', 'agent-teams:team:worker', {
     provider: 'selected', model: 'selected-model', reasoningEffort: 'high',
   }, async () => {
-    ctx.emit('agent/session-start', { agent, source: 'startup' })
+    ctx.emitGlobal('agent/created', { agent, source: 'startup' })
     // One request listener: this plugin's prepended route guard that keeps a
     // pinned effort winning over a deployment-wide subagent effort policy.
-    // Harness 0.2.2 installs only a pre-step switch notice.
     assert.equal(agent.ctx.listeners.get('agent/request').size, 1)
-    ctx.emit('agent/session-start', { agent, source: 'compact' })
-    assert.equal(agent.ctx.listeners.get('agent/request').size, 1)
+    ctx.emitGlobal('agent/created', { agent, source: 'startup' })
+    assert.equal(agent.ctx.listeners.get('agent/request').size, 1, 'a duplicate setup must not leak handlers')
     assert.deepEqual(await selection(agent), { provider: 'selected', model: 'selected-model', reasoningEffort: 'high' })
   })
   ctx.dispose()
   assert.equal(agent.ctx.listeners.get('agent/request').size, 0)
   assert.equal(agent.ctx.listeners.get('agent/error').size, 0)
+  assert.equal(agent.ctx.listeners.get('agent/pre-step').size, 0)
   agent.ctx.dispose()
 })
 
 await test('child disposal releases lifecycle contributions and permits a same-id resumed Agent', async () => {
-  const ctx = scope({ subagents: modernRuntime() })
+  const ctx = scope({ subagents: managedRuntime() })
   let setups = 0
   let disposals = 0
   installContinuableMemberSetup(ctx, () => { setups++; return () => { disposals++ } })
   const first = child()
-  ctx.emit('agent/session-start', { agent: first })
+  ctx.emitGlobal('agent/created', { agent: first, source: 'startup' })
   first.ctx.dispose()
   assert.equal(disposals, 1)
   const second = child()
-  ctx.emit('agent/session-start', { agent: second, source: 'resume' })
+  ctx.emitGlobal('agent/created', { agent: second, source: 'startup' })
   assert.equal(setups, 2)
   ctx.dispose()
   assert.equal(disposals, 2)
@@ -198,30 +236,40 @@ await test('child disposal releases lifecycle contributions and permits a same-i
   assert.equal(disposals, 2)
 })
 
-await test('setup exception blocks request instead of being swallowed by session-start dispatch', async () => {
-  const ctx = scope({ subagents: modernRuntime() })
+await test('setup exception vetoes creation synchronously instead of admitting a default-route request', () => {
+  const ctx = scope({ subagents: managedRuntime() })
   installContinuableMemberSetup(ctx, () => { throw new Error('damaged durable model route') })
-  const agent = child()
-  ctx.emit('agent/session-start', { agent })
-  await assert.rejects(selection(agent), /member initialization failed.*damaged durable model route/)
+  // agent/created is serial and vetoable: the synchronous dispatch must throw.
+  assert.throws(() => ctx.emitGlobal('agent/created', { agent: child(), source: 'startup' }),
+    /member initialization failed.*damaged durable model route/)
+  const plain = child()
+  assert.throws(() => ctx.emitGlobal('agent/created', { agent: plain, source: 'startup' }), /member initialization failed/)
+  assert.equal(plain.ctx.listeners.size, 0, 'a vetoed member must not keep plugin handlers')
   ctx.dispose()
-  assert.equal(agent.ctx.listeners.get('agent/request').size, 0)
 })
 
-await test('a child inheriting another member descriptor does not acquire member selection or failure hooks', () => {
-  const ctx = scope({ subagents: modernRuntime() })
+await test('a member-label child without own team state installs admission only; inherited descriptors install nothing', async t => {
+  const foreignWorkspace = await mkdtemp(join(tmpdir(), 'agent-teams-compat-foreign-'))
+  t.after(() => rm(foreignWorkspace, { recursive: true, force: true }))
+  const ctx = scope({ subagents: managedRuntime() })
   installMemberSelectionRuntime(ctx, '.agent-teams')
   const agent = child({ inherited: true })
-  ctx.emit('agent/session-start', { agent })
-  assert.equal(agent.ctx.listeners.size, 0)
-  const foreign = child()
+  ctx.emitGlobal('agent/created', { agent, source: 'startup' })
+  assert.equal(agent.ctx.listeners.size, 0, 'no descriptor, no member setup at all')
+  const foreign = child({ workspace: foreignWorkspace })
   foreign.session.ownEvents = () => [{ type: 'subagent/descriptor', data: {
     version: 3, mode: 'continuable', provider: 'spawn', label: 'external-research-worker',
     agentProvider: 'primary', agentModel: 'model',
   } }]
-  ctx.emit('agent/session-start', { agent: foreign })
-  assert.equal(foreign.ctx.listeners.size, 0)
+  ctx.emitGlobal('agent/created', { agent: foreign, source: 'startup' })
+  // Admission and residency are lifecycle-level, but selection and failure
+  // hooks belong to agent-teams members only.
+  assert.equal(foreign.ctx.listeners.get('agent/request'), undefined, 'no member route selection')
+  assert.equal(foreign.ctx.listeners.get('agent/request-error'), undefined, 'no member fallback hook')
+  assert.equal(foreign.ctx.listeners.get('session/event'), undefined, 'no member output-limit hook')
+  assert.equal(foreign.modelSelection, undefined)
   ctx.dispose()
+  assert.equal(foreign.ctx.listeners.get('agent/request'), undefined)
 })
 
 for (const fallbackActive of [false, true]) {
@@ -232,15 +280,16 @@ for (const fallbackActive of [false, true]) {
       id: 'team', name: 'Team', captainSessionId: 'captain', createdAt: 1, taskSeq: 0, tasks: [],
       members: [{ id: 'member-id', name: 'worker', status: 'idle', joinedAt: 1,
         provider: 'primary', model: 'model', reasoningEffort: 'high',
+        runtimeSetup: { persona: 'restored persona', toolFilter: { deny: ['captain_only'] } },
         fallback: { provider: 'backup', model: 'backup-model' }, fallbackActive,
         ...(fallbackActive ? { activeProvider: 'backup', activeModel: 'backup-model' } : {}),
       }],
     })
-    const ctx = scope({ subagents: modernRuntime() })
+    const ctx = scope({ subagents: managedRuntime() })
     t.after(() => ctx.dispose())
     installMemberSelectionRuntime(ctx, '.agent-teams')
     const agent = child({ workspace })
-    ctx.emit('agent/session-start', { agent, source: 'resume' })
+    ctx.emitGlobal('agent/created', { agent, source: 'startup' })
     assert.deepEqual(await selection(agent), fallbackActive
       ? { provider: 'backup', model: 'backup-model' }
       : { provider: 'primary', model: 'model', reasoningEffort: 'high' })
@@ -248,7 +297,7 @@ for (const fallbackActive of [false, true]) {
       let delegated = 0
       const handler = [...agent.ctx.listeners.get('agent/request-error')][0]
       assert.equal(await handler({ agent, signal, failure: { code: 'AUTH' } }, async () => { delegated++ }), undefined)
-      assert.equal(delegated, 1)
+      assert.equal(delegated, 1, 'an exhausted fallback delegates without failing the task')
     } else {
       const handler = [...agent.ctx.listeners.get('agent/request-error')][0]
       // Modern recovery closes the prepared step instead of retrying it.
@@ -258,202 +307,70 @@ for (const fallbackActive of [false, true]) {
   })
 }
 
-await test('spawn explicitly passes reasoning effort, preserving persona and tool filters', async () => {
-  let received
-  const ctx = { subagents: {
-    getProvider: () => ({ prepareContinuable() {}, capabilities: { persona: true, toolFilter: true } }),
-    startContinuable: async spec => { received = spec; return { childId: 'child' } },
-  } }
+await test('spawn starts through the managed activation and keeps the persona and tool filter', async () => {
+  const { ctx, received } = await spawnFixture()
   const captain = { id: 'captain' }
-  const team = { id: 'team', name: 'Team', captainSessionId: captain.id, members: [], tasks: [], createdAt: 1, taskSeq: 0 }
-  const member = { id: '', name: 'worker', role: 'engineer', joinedAt: 1, status: 'idle' }
-  await spawnMember(ctx, { provider: 'spawn', maxDepth: 0 }, { withPending: (_p, _l, _s, run) => run() },
-    { provider: 'chosen', model: 'model', reasoningEffort: 'high' }, captain, team, member, '.agent-teams', signal)
-  assert.deepEqual(received.request.agentOptions, { provider: 'chosen', model: 'model', reasoningEffort: 'high' })
-  assert.match(received.request.persona, /engineer/)
-  assert.ok(received.request.toolFilter.deny.includes('agent_teams_create'))
-  assert.ok(received.request.toolFilter.deny.includes('send_message'), 'default members have only one parent-report channel')
-  assert.ok(received.request.toolFilter.deny.includes('subagent'))
+  const member = spawnMemberDraft()
+  await spawnMember(ctx, { provider: 'spawn', maxDepth: 0 }, runSelections,
+    spawnSelection, captain, spawnTeam(captain), member, '.agent-teams', signal)
+  assert.equal(received().provider, 'spawn')
+  assert.equal(received().delivery, 'parent')
+  assert.equal(received().parent.id, 'captain')
+  assert.deepEqual(received().agentOptions, { provider: 'chosen', model: 'model', reasoningEffort: 'high' })
+  assert.ok(!('request' in received()))
+  assert.ok(!('persona' in received()), 'persona and toolFilter stay in the pending setup, never in the managed request')
+  assert.ok(!('toolFilter' in received()))
+  assert.match(received().prompt[0].text, /joined the team/)
   assert.equal(member.id, 'child')
+  assert.ok(member.runtimeSetup.toolFilter.deny.includes('agent_teams_create'))
+  assert.ok(member.runtimeSetup.toolFilter.deny.includes('send_message'), 'default members have only one parent-report channel')
+  assert.match(member.runtimeSetup.persona, /engineer/)
 })
 
-await test('0.3.0 providers declare continuable instead of prepareContinuable', async () => {
-  // 0.2.3-alpha.4 replaced the provider's `prepareContinuable()` capability
-  // with a `continuable: true` declaration; the manager now owns seeding and
-  // Agent creation. A host that only declares the flag must still spawn.
-  let received
-  const ctx = { subagents: {
-    getProvider: () => ({ continuable: true, capabilities: { persona: false, toolFilter: false } }),
-    startActivation: async spec => { received = spec; return { childId: 'child', result: Promise.resolve({}) } },
-  } }
-  const captain = { id: 'captain' }
-  const team = { id: 'team', name: 'Team', captainSessionId: captain.id, members: [], tasks: [], createdAt: 1, taskSeq: 0 }
-  const member = { id: '', name: 'worker', role: 'engineer', joinedAt: 1, status: 'idle' }
-  await spawnMember(ctx, { provider: 'spawn', maxDepth: 0 }, { withPending: (_p, _l, _s, run) => run() },
-    { provider: 'chosen', model: 'model', reasoningEffort: 'high' }, captain, team, member, '.agent-teams', signal)
-  assert.equal(received.provider, 'spawn')
-  assert.equal(received.delivery, 'parent')
-  assert.equal(member.id, 'child')
-
-  // Neither declaration is still the actionable error: the provider cannot
-  // host a continuable member at all.
+await test('a provider without the continuable declaration cannot host a member', async () => {
   const unsupported = { subagents: {
     getProvider: () => ({ capabilities: {} }),
     startActivation: async () => { throw new Error('must not start') },
   } }
+  const captain = { id: 'captain' }
   await assert.rejects(
-    spawnMember(unsupported, { provider: 'spawn', maxDepth: 0 }, { withPending: (_p, _l, _s, run) => run() },
-      { provider: 'chosen', model: 'model', reasoningEffort: 'high' }, captain, team,
-      { id: '', name: 'worker', role: 'engineer', joinedAt: 1, status: 'idle' }, '.agent-teams', signal),
+    spawnMember(unsupported, { provider: 'spawn', maxDepth: 0 }, runSelections,
+      spawnSelection, captain, spawnTeam(captain), spawnMemberDraft(), '.agent-teams', signal),
     /does not support continuable members/,
   )
 })
 
 await test('depth deny entries resolve against the host tool registry (#163, #164)', async () => {
-  // Host compositions register the delegation tool under a configurable
-  // name (dsh-tool-subagent `toolName`, default `subagent`; the dsh-base
-  // web-style composition ships `subagent_fork`). tools.restrict() rejects
-  // unknown names and aborts the whole spawn, so the deny list may only
-  // forward names the running host actually registered.
-  const hostNames = new Set(['subagent_fork', 'send_message', 'skill', 'todo_write', ...CAPTAIN_TOOL_NAMES])
-  const modern = { ctx: { tools: { view: () => ({ restrictableNames: hostNames }) } } }
-
-  const resolved = memberToolFilter(0, restrictableToolNames(modern))
-  assert.ok(resolved.deny.includes('send_message'), 'parent-report channel stays denied')
-  assert.ok(CAPTAIN_TOOL_NAMES.every(name => resolved.deny.includes(name)), 'captain tools stay denied')
-  assert.ok(!resolved.deny.includes('subagent'), 'the renamed delegation tool is dropped instead of killing the spawn')
-
-  assert.equal(restrictableToolNames({ ctx: {} }), undefined, 'hosts without a registry view keep the verbatim list')
   assert.deepEqual(
-    memberToolFilter(0, restrictableToolNames({ ctx: {} })).deny,
+    memberToolFilter(0).deny,
     [...CAPTAIN_TOOL_NAMES, 'subagent', 'send_message'],
-    'unknown host shape: entries pass through unchanged',
+    'the built-in depth entries name the default host tool names verbatim',
   )
-  assert.equal(restrictableToolNames({ ctx: { tools: { view: () => { throw new Error('older host shape') } } } }), undefined)
-  assert.deepEqual(memberToolFilter(1, undefined).deny, [...CAPTAIN_TOOL_NAMES], 'delegation-allowed members carry no depth entries')
-
-  // End to end through spawnMember on a host whose registry lacks `subagent`.
-  let received
-  const ctx = { subagents: {
-    getProvider: () => ({ prepareContinuable() {}, capabilities: { persona: true, toolFilter: true } }),
-    startContinuable: async spec => { received = spec; return { childId: 'child' } },
-  } }
-  const captain = { id: 'captain', ctx: { tools: { view: () => ({ restrictableNames: hostNames }) } } }
-  const team = { id: 'team', name: 'Team', captainSessionId: captain.id, members: [], tasks: [], createdAt: 1, taskSeq: 0 }
-  const member = { id: '', name: 'worker', role: 'engineer', joinedAt: 1, status: 'idle' }
-  await spawnMember(ctx, { provider: 'spawn', maxDepth: 0 }, { withPending: (_p, _l, _s, run) => run() },
-    { provider: 'chosen', model: 'model', reasoningEffort: 'high' }, captain, team, member, '.agent-teams', signal)
-  assert.ok(received.request.toolFilter.deny.includes('send_message'))
-  assert.ok(!received.request.toolFilter.deny.includes('subagent'), 'spawn survives hosts that renamed the delegation tool')
-  assert.equal(member.id, 'child')
-})
-
-await test('0.1.5 delivery queues team jobs and guards both host modes across HMR', async () => {
-  const calls = []
-  const runtime = {
-    [deliverKey](...args) { assert.equal(this, runtime); calls.push(args); return Promise.resolve('accepted') },
-    sendMessage(...args) { assert.equal(this, runtime); return Promise.resolve('steered') },
-  }
-  const original = Object.getOwnPropertyDescriptor(runtime, deliverKey)
-  const captain = { id: 'captain' }
-  const first = scope({ subagents: runtime }), second = scope({ subagents: runtime })
-  guardSubagentDelivery(first, async id => id === 'retired-first')
-  guardSubagentDelivery(second, async id => id === 'retired-second')
-  assert.equal(await queueMemberPrompt(runtime, captain, 'active', content, signal), 'accepted')
-  assert.deepEqual(calls[0], [captain, 'active', content, source, signal, 'queue'])
-  for (const id of ['retired-first', 'retired-second']) {
-    for (const mode of ['queue', 'steer']) {
-      await assert.rejects(runtime[deliverKey](captain, id, content, source, signal, mode), { code: 'NOT_RESUMABLE' })
-    }
-    await assert.rejects(runtime.sendMessage(captain, id, content, { signal }), { code: 'NOT_RESUMABLE' })
-  }
-  first.dispose()
-  assert.equal(await queueMemberPrompt(runtime, captain, 'retired-first', content, signal), 'accepted')
-  await assert.rejects(queueMemberPrompt(runtime, captain, 'retired-second', content, signal), { code: 'NOT_RESUMABLE' })
-  second.dispose()
-  assert.equal(await runtime[deliverKey](captain, 'retired-second', content, source, signal, 'steer'), 'accepted')
-  assert.equal(calls.at(-1).at(-1), 'steer')
-  // The surviving wrapper of an already disposed parent becomes inert.
-  const clean = scope({ subagents: runtime })
-  guardSubagentDelivery(clean, async () => true)
-  clean.dispose()
-  assert.equal(await queueMemberPrompt(runtime, captain, 'active', content, signal), 'accepted')
-  assert.equal(typeof original.value, 'function')
-})
-
-await test('0.2.2 manager delivery carries queue/steer and guards every resume path', async () => {
-  const calls = []
-  const manager = {
-    async deliverPrompt(id, body, options) { assert.equal(this, manager); calls.push(['deliver', id, body, options]); return 'accepted' },
-  }
-  const runtime = {
-    manager,
-    sendMessage(...args) { assert.equal(this, runtime); calls.push(['steer', ...args]); return Promise.resolve('steered') },
-  }
-  const captain = { id: 'captain', session: { header: {} } }
-  const ctx = scope({ subagents: runtime })
-  guardSubagentDelivery(ctx, async id => id === 'retired')
-  assert.equal(await queueMemberPrompt(runtime, captain, 'active', content, signal), 'accepted')
-  assert.deepEqual(calls[0], ['deliver', 'active', content, { source, signal, delivery: 'queue' }])
-  await assert.rejects(manager.deliverPrompt('retired', content, { source, signal, delivery: 'queue' }), { code: 'NOT_RESUMABLE' })
-  await assert.rejects(runtime.sendMessage(captain, 'retired', content, { signal }), { code: 'NOT_RESUMABLE' })
-  assert.equal(await steerMemberPrompt(runtime, captain, 'active', content, signal), 'accepted')
-  assert.equal(calls.at(-1)[3].delivery, 'steer')
-  // The modern queue alone satisfies the continuable-setup capability check.
-  const setupCtx = scope({ subagents: runtime })
-  installContinuableMemberSetup(setupCtx, () => () => {})
-  setupCtx.dispose()
-  ctx.dispose()
-  assert.equal(await manager.deliverPrompt('retired', content, { source, signal, delivery: 'queue' }), 'accepted')
-})
-
-await test('a host without a targeted drain interrupts the exact removed members', async () => {
-  const { drainMemberChildren } = await import('../lib/harness-compat.js')
-  const interrupted = []
-  const runtime = {
-    interrupt(id, authority) { interrupted.push([id, authority.kind, authority.agent.id]) },
-  }
-  const captain = { id: 'captain' }
-  await drainMemberChildren(runtime, captain, ['one', 'two'])
-  assert.deepEqual(interrupted, [['one', 'ancestor', 'captain'], ['two', 'ancestor', 'captain']])
-  // 0.2.2 managers expose the activation registry: dispose exact targets and descendants.
-  const disposed = []
-  const managedRuntime = {
-    manager: {
-      resident: new Map([
-        ['one', { childId: 'one' }],
-        ['nested', { childId: 'nested', ancestors: ['one'] }],
-        ['other', { childId: 'other' }],
-      ]),
-      async dispose(activation) { disposed.push(activation.childId) },
+  assert.deepEqual(memberToolFilter(1).deny, [...CAPTAIN_TOOL_NAMES], 'delegation-allowed members carry no depth entries')
+  // Host compositions register the delegation tool under a configurable name
+  // (dsh-tool-subagent `toolName`, default `subagent`; the dsh-base web-style
+  // composition ships `subagent_fork`). tools.restrict() rejects unknown names
+  // and aborts the whole spawn, so the lenient retry drops exactly the names
+  // the running host reports unknown — never an owner-declared policy name.
+  const surviving = await startMemberWithLenientFilter(
+    async candidate => {
+      if (candidate.deny.includes('subagent')) throw new Error('unknown inherited tool "subagent"')
+      return candidate
     },
-  }
-  await drainMemberChildren(managedRuntime, captain, ['one'])
-  assert.deepEqual(disposed.sort(), ['nested', 'one'])
-})
-
-await test('serial agent/created installs before first request, skips old early notification and cleans up', async () => {
-  const ctx = scope({ subagents: modernRuntime() })
-  const agent = child()
-  let installed = 0, disposed = 0
-  installContinuableMemberSetup(ctx, () => { installed++; return () => { disposed++ } })
-  ctx.emit('agent/created', { agent })
-  assert.equal(installed, 0, 'legacy publication must wait for session-start')
-  ctx.emit('agent/created', { agent, source: 'startup' })
-  assert.equal(installed, 1)
-  ctx.emit('agent/created', { agent, source: 'resume' })
-  assert.equal(installed, 1, 'duplicate setup must not leak handlers')
-  ctx.dispose()
-  assert.equal(disposed, 1)
-  agent.ctx.dispose()
-  assert.equal(disposed, 1)
-})
-
-await test('serial initialization failure vetoes creation instead of admitting a default-model request', () => {
-  const ctx = scope({ subagents: modernRuntime() })
-  installContinuableMemberSetup(ctx, () => { throw new Error('damaged durable model route') })
-  assert.throws(() => ctx.emit('agent/created', { agent: child(), source: 'resume' }), /damaged durable model route/)
-  ctx.dispose()
+    memberToolFilter(0),
+  )
+  assert.ok(!surviving.deny.includes('subagent'), 'spawn survives hosts that renamed the delegation tool')
+  assert.ok(surviving.deny.includes('send_message'), 'parent-report channel stays denied')
+  assert.ok(CAPTAIN_TOOL_NAMES.every(name => surviving.deny.includes(name)), 'captain tools stay denied')
+  await assert.rejects(
+    startMemberWithLenientFilter(
+      async () => { throw new Error('unknown inherited tool "custom_lock"') },
+      { deny: ['custom_lock'] },
+      [],
+    ),
+    /unknown inherited tool/,
+    'a name the owner declared is never relaxed: the spawn fails loud',
+  )
 })
 
 await test('managed activations restore scoped persona and tools before fresh and cold requests', async t => {
@@ -465,7 +382,7 @@ await test('managed activations restore scoped persona and tools before fresh an
       provider: 'primary', model: 'model', runtimeSetup: setup }] }
   await createTeamDir(join(workspace, '.agent-teams'), team)
   for (const cold of [false, true]) {
-    const ctx = scope({ subagents: { ...modernRuntime(), startActivation() {} } })
+    const ctx = scope({ subagents: { ...managedRuntime(), startActivation() {} } })
     const bridge = installMemberSelectionRuntime(ctx, '.agent-teams')
     const agent = child({ workspace })
     const installed = new Map()
@@ -474,7 +391,7 @@ await test('managed activations restore scoped persona and tools before fresh an
       installed.set('persona', section.text); return () => installed.delete('persona')
     } }
     const admit = async () => {
-      ctx.emit('agent/created', { agent, source: cold ? 'resume' : 'create' })
+      ctx.emitGlobal('agent/created', { agent, source: 'startup' })
       assert.deepEqual(installed.get('filter'), setup.toolFilter)
       assert.equal(installed.get('persona'), setup.persona)
       assert.equal((await selection(agent)).provider, 'primary')
@@ -486,12 +403,10 @@ await test('managed activations restore scoped persona and tools before fresh an
   }
 })
 
-await test('managed start strips retired options and guards native activation creation', async () => {
-  const { startMember, guardSubagentCreation, drainMemberChildren } = await import('../lib/harness-compat.js')
-  let received, drained
+await test('startMember strips retired options and guards native activation creation', async () => {
+  let received
   const runtime = {
     async startActivation(spec) { assert.equal(this, runtime); received = spec; return { childId: 'child', result: Promise.resolve({}) } },
-    async drainChildren(parent, ids) { assert.equal(this, runtime); drained = ids },
   }
   const ctx = scope({ subagents: runtime })
   guardSubagentCreation(ctx, parent => { if (parent.id === 'member') throw Error('depth exceeded') })
@@ -502,10 +417,14 @@ await test('managed start strips retired options and guards native activation cr
   assert.deepEqual(received.prompt, content)
   assert.ok(!('request' in received)); assert.ok(!('persona' in received)); assert.ok(!('toolFilter' in received))
   await assert.rejects(runtime.startActivation({ ...spec.request, parent: { id: 'member' }, provider: spec.provider, label: spec.label, signal, delivery: 'parent' }), /depth exceeded/)
-  await drainMemberChildren(runtime, spec.request.parent, ['child'])
-  assert.deepEqual(drained, ['child'])
   ctx.dispose()
   await runtime.startActivation({ ...spec.request, parent: { id: 'member' }, provider: spec.provider, label: spec.label, signal, delivery: 'parent' })
+})
+
+await test('startMember fails explicitly when the managed activation API is missing', async () => {
+  const spec = { provider: 'spawn', label: 'worker', signal, request: { parent: { id: 'captain' }, prompt: content } }
+  await assert.rejects(startMember({}, spec), /missing managed activation API/)
+  await assert.rejects(startMember({ startActivation: 42 }, spec), /missing managed activation API/)
 })
 
 await test('managed cold resume rejects missing setup and fresh failed persona rolls back tool scope', async t => {
@@ -515,17 +434,17 @@ await test('managed cold resume rejects missing setup and fresh failed persona r
     id: 'team', name: 'Team', captainSessionId: 'captain', createdAt: 1, taskSeq: 0, tasks: [],
     members: [{ id: 'member-id', name: 'worker', status: 'idle', joinedAt: 1, provider: 'primary', model: 'model' }],
   })
-  const ctx = scope({ subagents: { ...modernRuntime(), startActivation() {} } })
+  const ctx = scope({ subagents: { ...managedRuntime(), startActivation() {} } })
   const bridge = installMemberSelectionRuntime(ctx, '.agent-teams')
   const cold = child({ workspace })
-  assert.throws(() => ctx.emit('agent/created', { agent: cold, source: 'resume' }), /runtime setup is missing/)
+  assert.throws(() => ctx.emitGlobal('agent/created', { agent: cold, source: 'startup' }), /runtime setup is missing/)
   assert.equal(cold.ctx.listeners.get('agent/pre-step').size, 0)
   const fresh = child({ workspace })
   let restricted = false
   fresh.ctx.tools = { restrict() { restricted = true; return () => { restricted = false } } }
   fresh.ctx.systemPrompt = { getSectionOrder: () => 1, section() { throw Error('persona refused') } }
   await assert.rejects(bridge.withPending('captain', 'agent-teams:team:worker', { provider: 'primary', model: 'model' }, async () => {
-    ctx.emit('agent/created', { agent: fresh, source: 'create' })
+    ctx.emitGlobal('agent/created', { agent: fresh, source: 'startup' })
   }, { persona: 'role', toolFilter: { deny: [] } }), /persona refused/)
   assert.equal(restricted, false)
   assert.equal(fresh.ctx.listeners.get('agent/pre-step').size, 0)
@@ -533,9 +452,9 @@ await test('managed cold resume rejects missing setup and fresh failed persona r
   ctx.dispose()
 })
 
-await test('reload rehydrates live agents once and rejects requests when restoration fails', async () => {
+await test('reload rehydrates live agents once and a failing restoration fails loud at install', async () => {
   const agent = child()
-  const extra = { subagents: modernRuntime(), agents: { list: () => [agent] } }
+  const extra = { subagents: managedRuntime(), agents: { list: () => [agent] } }
   let installed = 0, disposed = 0
   const setup = () => { installed++; return () => { disposed++ } }
   const first = scope(extra)
@@ -543,15 +462,120 @@ await test('reload rehydrates live agents once and rejects requests when restora
   first.dispose()
   const second = scope(extra)
   installContinuableMemberSetup(second, setup)
-  second.emit('agent/created', { agent, source: 'resume' })
-  assert.deepEqual({ installed, disposed }, { installed: 2, disposed: 1 })
+  second.emitGlobal('agent/created', { agent, source: 'startup' })
+  assert.deepEqual({ installed, disposed }, { installed: 2, disposed: 1 },
+    'the dispatch is a no-op for an already hydrated Agent')
   second.dispose()
   assert.equal(disposed, 2)
   const broken = scope(extra)
-  installContinuableMemberSetup(broken, () => { throw new Error('invalid saved setup') })
-  await assert.rejects(() => requestSelection(agent), /invalid saved setup/)
+  assert.throws(() => installContinuableMemberSetup(broken, () => { throw new Error('invalid saved setup') }),
+    /member initialization failed.*invalid saved setup/,
+    'a member whose saved contract cannot be restored must not start on a default route')
   broken.dispose()
+  assert.equal(disposed, 2, 'a failed install contributes nothing to dispose')
   assert.equal((await requestSelection(agent)).model, 'parent-model')
   agent.ctx.dispose()
   assert.equal(disposed, 2)
+})
+
+await test('managed delivery wakes a cold member through manager.deliverPrompt', async () => {
+  const calls = []
+  const manager = {
+    resident: new Map(),
+    async deliverPrompt(childId, body, options) {
+      assert.equal(this, manager)
+      calls.push({ id: childId, body, delivery: options.delivery })
+      this.resident.set(childId, { childId, ancestors: ['captain'] })
+      return 'accepted'
+    },
+  }
+  const runtime = { manager }
+  const captain = { id: 'captain' }
+  assert.equal(await queueMemberPrompt(runtime, captain, 'cold-worker', content, signal), 'accepted')
+  assert.equal(await steerMemberPrompt(runtime, captain, 'cold-worker', content, signal), 'accepted')
+  assert.deepEqual(calls, [
+    { id: 'cold-worker', body: content, delivery: 'queue' },
+    { id: 'cold-worker', body: content, delivery: 'steer' },
+  ], 'both modes address the child id through the manager, so its resume keeps working')
+})
+
+await test('serial agent/created installs before first request, deduplicates and cleans up', () => {
+  const ctx = scope({ subagents: managedRuntime() })
+  const agent = child()
+  let installed = 0, disposed = 0
+  installContinuableMemberSetup(ctx, () => { installed++; return () => { disposed++ } })
+  ctx.emitGlobal('agent/created', { agent, source: 'startup' })
+  assert.equal(installed, 1)
+  ctx.emitGlobal('agent/created', { agent, source: 'startup' })
+  assert.equal(installed, 1, 'duplicate setup must not leak handlers')
+  ctx.dispose()
+  assert.equal(disposed, 1)
+  agent.ctx.dispose()
+  assert.equal(disposed, 1)
+})
+
+await test('a host with the resident registry disposes exact activations and descendants', async () => {
+  const disposed = []
+  const managed = {
+    manager: {
+      resident: new Map([
+        ['one', { childId: 'one' }],
+        ['nested', { childId: 'nested', ancestors: ['one'] }],
+        ['other', { childId: 'other' }],
+      ]),
+      async dispose(activation) { disposed.push(activation.childId) },
+    },
+  }
+  await drainMemberChildren(managed, { id: 'captain' }, ['one'])
+  assert.deepEqual(disposed.sort(), ['nested', 'one'])
+  await drainMemberChildren(managed, { id: 'captain' }, ['missing'])
+  assert.equal(disposed.length, 2, 'unknown ids drain nothing through the registry path')
+})
+
+await test('a host without a targeted drain interrupts the exact removed members', async () => {
+  const interrupted = []
+  const runtime = {
+    interrupt(id, authority) { interrupted.push([id, authority.kind, authority.agent.id]) },
+  }
+  const captain = { id: 'captain' }
+  await drainMemberChildren(runtime, captain, ['one', 'two'])
+  assert.deepEqual(interrupted, [['one', 'ancestor', 'captain'], ['two', 'ancestor', 'captain']])
+  await assert.rejects(drainMemberChildren({}, captain, ['one']), /missing targeted child drain/)
+})
+
+await test('member-relative delegation limit covers managed creations and preserves unrelated siblings', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'agent-teams-compat-depth-'))
+  t.after(() => rm(workspace, { recursive: true, force: true }))
+  await createTeamDir(join(workspace, '.agent-teams'), {
+    id: 'team', name: 'Team', captainSessionId: 'captain', createdAt: 1, taskSeq: 0, tasks: [],
+    members: [{ id: 'worker-session', name: 'worker', joinedAt: 1, status: 'working', provider: 'primary', model: 'model' }],
+  })
+  const created = []
+  const hctx = scope({
+    subagents: { async startActivation(spec) { created.push(spec.parent.id); return { childId: 'new', result: Promise.resolve({}) } } },
+    agents: { get: id => id === 'worker-session' ? memberAgent(workspace) : undefined },
+  })
+  installMemberDelegationGuard(hctx, '.agent-teams', 0)
+  // The managed activation request is flat: parent, prompt, and signal are
+  // top-level fields, unlike the pre-0.3 startContinuable spec.
+  const start = parent => hctx.subagents.startActivation({ provider: 'spawn', label: 'nested', signal, parent, prompt: content, delivery: 'parent' })
+  await assert.rejects(start(memberAgent(workspace)), /delegation limit/)
+  // A member's descendant resolves the member parent through the live registry chain.
+  const belowMember = { id: 'below', session: { header: { cwd: workspace, parentSession: 'worker-session' }, ownEvents: () => [] } }
+  await assert.rejects(start(belowMember), /delegation limit/)
+  await start({ id: 'captain', session: { header: {}, ownEvents: () => [] } })
+  assert.deepEqual(created, ['captain'])
+  hctx.dispose()
+  await start(memberAgent(workspace))
+  assert.deepEqual(created, ['captain', 'worker-session'], 'HMR disposal makes the guard inert')
+})
+
+await test('the retired-member delivery guard throws SubagentError NOT_RESUMABLE', async () => {
+  const manager = { async deliverPrompt() { return 'accepted' } }
+  const runtime = { manager }
+  const ctx = scope({ subagents: runtime })
+  guardSubagentDelivery(ctx, async id => id === 'gone')
+  await assert.rejects(queueMemberPrompt(runtime, { id: 'captain' }, 'gone', content, signal),
+    error => error instanceof SubagentError && error.code === 'NOT_RESUMABLE')
+  ctx.dispose()
 })

@@ -519,17 +519,17 @@ async function mountPlanRouteHarness() {
       async resolveCallConfig(config) { return config },
       async listModels(provider) { return [{ provider, id: 'fake-model', name: 'fake-model' }] },
     },
-    subagents: {
-      registerContinuableSetup() { return () => undefined },
-      getProvider(name) { return name === 'spawn' ? { prepareContinuable() {}, capabilities: { persona: true, toolFilter: true } } : undefined },
+   subagents: {
+      getProvider(name) { return name === 'spawn' ? { continuable: true } : undefined },
       list() { return ['spawn'] },
-      async startContinuable() { throw new Error('staged plans never spawn in this harness') },
-      async listChildren() { return [] },
-      async listDescendants() { return [] },
-      async followup() { return 'message-1' },
+      async startActivation() { throw new Error('staged plans never spawn in this harness') },
+      manager: {
+        async deliverPrompt() { return 'message-1' },
+        resident: new Map(),
+        async dispose() {},
+      },
       interrupt() {},
-      async drainContinuableChildren() {},
-    },
+   },
     systemPrompt: { section() {} },
     logger: { debug() {}, info() {}, warn() {} },
   }
@@ -879,7 +879,7 @@ test('07c. merge fidelity: upstream 0.2.1 support landed and plan-02 wiring coex
   assert.equal(compat.minimumHost, '0.3.0-rc.1', 'compatibility.json declares the single install floor')
   assert.equal(compat.supportedHosts, undefined, 'compatibility.json no longer pins an enumerated host list')
   const membersSource = await readFile(new URL('lib/members.js', root), 'utf8')
-  assert.match(membersSource, /usesManagedActivations/, 'upstream managed activations present')
+  assert.match(membersSource, /startMember\(/, 'upstream managed activations present')
   assert.match(membersSource, /runtimeSetup/, 'upstream runtimeSetup persistence present')
   assert.match(membersSource, /installMemberContextGuard/, 'plan-02 watchdog present')
   const toolsSource = await readFile(new URL('lib/tools.js', root), 'utf8')

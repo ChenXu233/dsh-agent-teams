@@ -10,7 +10,10 @@ import { installMemberSelectionRuntime, installMemberDelegationGuard } from '../
 import { steerMemberPrompt } from '../lib/harness-compat.js'
 
 function team() { return { id: 'team', name: 'Team', captainSessionId: 'captain', createdAt: 1, taskSeq: 1,
-  members: [{ id: 'worker', name: 'worker', joinedAt: 1, status: 'working' }],
+  members: [{ id: 'worker', name: 'worker', joinedAt: 1, status: 'working',
+    // Cold resume refuses an unrestricted member: the saved setup the spawn
+    // persisted must exist before any admission check can run.
+    runtimeSetup: { persona: 'worker persona', toolFilter: { deny: ['captain_only'] } } }],
   tasks: [{ id: 't1', subject: 'Work', assignee: 'worker', status: 'in_progress', attempt: 1, attemptId: 'a1', dependencies: [], createdAt: 1, updatedAt: 1 }],
 } }
 async function fixture(t) {
@@ -18,9 +21,42 @@ async function fixture(t) {
   t.after(() => rm(workspace, { recursive: true, force: true }))
   const root = join(workspace, '.agent-teams'), state = team()
   await createTeamDir(root, state)
-  const handlers = new Map()
-  const ctx = { on(name, fn) { handlers.set(name, fn); return () => handlers.delete(name) }, effect(fn) { return fn() }, logger: { warn() {} } }
-  return { root, workspace, state, ctx, handlers }
+  const handlers = new Map(), globalHandlers = new Map(), effects = []
+  const ctx = {
+    agents: { list: () => [] },
+    on(name, fn, options) {
+      const target = options?.global === true ? globalHandlers : handlers
+      target.set(name, fn)
+      return () => target.delete(name)
+    },
+    effect(setup) { const dispose = setup(); effects.push(dispose); return dispose },
+    emit(name, payload) { handlers.get(name)?.(payload) },
+    emitGlobal(name, payload) { globalHandlers.get(name)?.(payload) },
+    dispose() { for (const dispose of effects.splice(0).reverse()) dispose?.() },
+    logger: { info() {}, warn() {} },
+  }
+  return { root, workspace, state, ctx, handlers, emitGlobal: (name, payload) => ctx.emitGlobal(name, payload) }
+}
+
+/** A 0.3 continuable member Agent whose own events carry its descriptor. */
+function memberAgent(workspace, hooks) {
+  const child = {
+    id: 'worker', status: 'running',
+    inject() {},
+    inbox: { nextStep: [] },
+    session: { header: { cwd: workspace, parentSession: 'captain' }, ownEvents: () => [{ type: 'subagent/descriptor', data: {
+      version: 3, mode: 'continuable', provider: 'spawn', label: 'agent-teams:team:worker',
+    } }] },
+  }
+ child.ctx = {
+   listeners: hooks,
+   on(name, fn) { hooks.set(name, fn); return () => hooks.delete(name) },
+   effect(setup) { return setup() },
+   logger: { info() {}, warn() {} },
+    tools: { restrict: () => () => {} },
+    systemPrompt: { section: () => () => {}, getSectionOrder: () => 0 },
+ }
+  return child
 }
 
 await test('work, empty, staged, halted and escalated teams cannot falsely declare delivery', () => {
@@ -100,25 +136,22 @@ await test('reported completion suppresses only redundant native success settlem
   assert.equal((await admit([notice])).messages.length, 1, 'unfinished work still needs settlement attention')
 })
 
-await test('next-step steering preserves the native delivery modes across all three contracts', async () => {
+await test('next-step steering delivers through manager.deliverPrompt with the steer mode', async () => {
   const signal = new AbortController().signal, calls = [], captain = { id: 'captain' }, content = [{ type: 'text', text: 'guidance' }]
-  const modern = { [Symbol.for('dsh.subagent.deliverPrompt')](...args) { assert.equal(this, modern); calls.push(args.at(-1)); return 'id' } }
-  await steerMemberPrompt(modern, captain, 'worker', content, signal)
-  assert.deepEqual(calls, ['steer'])
-  await steerMemberPrompt({ sendMessage() { calls.push('public-steer'); return 'id' } }, captain, 'worker', content, signal)
-  const legacy = { followup() { calls.push('cold'); return 'id' } }
-  await steerMemberPrompt(legacy, captain, 'worker', content, signal, { id: 'worker', session: { header: { parentSession: 'captain' } }, steer() { calls.push('live-steer') } })
-  await steerMemberPrompt(legacy, captain, 'worker', content, signal)
-  assert.deepEqual(calls, ['steer', 'public-steer', 'live-steer', 'cold'])
+ const manager = { async deliverPrompt(...args) { assert.equal(this, manager); calls.push(args.at(-1)); return 'id' } }
+ await steerMemberPrompt({ manager }, captain, 'worker', content, signal)
+  assert.equal(calls[0].delivery, 'steer')
+  assert.deepEqual(calls[0].source, { kind: 'agent-teams' }, 'team coordination is host-authored')
+  assert.ok(calls[0].signal instanceof AbortSignal)
 })
 
 await test('internal wakeups and cold admission are rejected for stopped or retired members', async t => {
   const h = await fixture(t), hooks = new Map()
-  const child = { id: 'worker', session: { header: { cwd: h.workspace, parentSession: 'captain' }, ownEvents: () => [{ type: 'subagent/descriptor', data: { version: 3, mode: 'continuable', provider: 'spawn', label: 'agent-teams:team:worker' } }] } }
-  let setup
-  h.ctx.subagents = { registerContinuableSetup(fn) { setup = fn } }
+  const child = memberAgent(h.workspace, hooks)
+  h.ctx.subagents = { manager: { async deliverPrompt() {} } }
   installMemberSelectionRuntime(h.ctx, '.agent-teams')
-  setup({ agent: child, on(name, fn) { hooks.set(name, fn); return () => hooks.delete(name) } })
+  // 0.3 publishes every member through the serial, vetoable agent/created dispatch.
+  h.emitGlobal('agent/created', { agent: child, source: 'startup' })
   const admit = () => hooks.get('agent/pre-step')({ agent: child }, async () => ({ kind: 'enter', messages: [] }))
   assert.equal((await admit()).kind, 'enter')
   h.state.members[0].stopping = true; await writeTeam(h.root, h.state)
@@ -127,18 +160,23 @@ await test('internal wakeups and cold admission are rejected for stopped or reti
   assert.equal((await admit()).kind, 'reject')
   await rm(join(h.root, 'team'), { recursive: true })
   assert.equal((await admit()).kind, 'reject')
+  h.ctx.dispose()
 })
 
-await test('member-relative delegation limit covers raw runtime calls and preserves unrelated siblings', async t => {
-  const h = await fixture(t), handles = new Map(), created = []
-  const captain = { id: 'captain', session: { header: { cwd: h.workspace }, ownEvents: () => [] } }
-  const worker = { id: 'worker', session: { header: { cwd: h.workspace, parentSession: 'captain' }, ownEvents: () => [{ type: 'subagent/descriptor', data: { version: 3, mode: 'continuable', provider: 'spawn', label: 'agent-teams:team:worker' } }] } }
-  handles.set('captain', captain); handles.set('worker', worker)
-  h.ctx.agents = { get: id => handles.get(id) }
-  h.ctx.subagents = { async start(_name, request) { created.push(request.parent.id) }, async startContinuable(spec) { created.push(spec.request.parent.id) } }
+await test('member-relative delegation limit covers managed creations and preserves unrelated siblings', async t => {
+  const h = await fixture(t), created = []
+  const descriptor = () => [{ type: 'subagent/descriptor', data: { version: 3, mode: 'continuable', provider: 'spawn', label: 'agent-teams:team:worker' } }]
+  const worker = { id: 'worker', session: { header: { cwd: h.workspace, parentSession: 'captain' }, ownEvents: descriptor } }
+  const nested = { id: 'nested', session: { header: { cwd: h.workspace, parentSession: 'worker' }, ownEvents: () => [] } }
+  h.ctx.agents = { get: id => id === 'worker' ? worker : id === 'nested' ? nested : undefined }
+  h.ctx.subagents = { async startActivation(spec) { created.push(spec.parent.id); return { childId: 'new', result: Promise.resolve({}) } } }
   installMemberDelegationGuard(h.ctx, '.agent-teams', 0)
-  await assert.rejects(h.ctx.subagents.start('spawn', { parent: worker }), /delegation limit/)
-  await assert.rejects(h.ctx.subagents.startContinuable({ request: { parent: worker } }), /delegation limit/)
-  await h.ctx.subagents.start('spawn', { parent: captain })
+  const start = parent => h.ctx.subagents.startActivation({ provider: 'spawn', label: 'child', signal: new AbortController().signal, parent, prompt: [], delivery: 'parent' })
+  await assert.rejects(start(worker), /delegation limit/)
+  await assert.rejects(start(nested), /delegation limit/, 'descendants resolve the member parent through the live registry chain')
+  await start({ id: 'captain', session: { header: {}, ownEvents: () => [] } })
   assert.deepEqual(created, ['captain'])
+  h.ctx.dispose()
+  await start(worker)
+  assert.deepEqual(created, ['captain', 'worker'], 'HMR disposal makes the guard inert')
 })

@@ -207,17 +207,17 @@ async function mountHarness(options = {}) {
       async resolveCallConfig(config) { return config },
       async listModels(provider) { return [{ provider, id: 'fake-model', name: 'fake-model' }] },
     },
-    subagents: {
-      registerContinuableSetup() { return () => undefined },
-      getProvider(name) { return name === 'spawn' ? { prepareContinuable() {}, capabilities: { persona: true, toolFilter: true } } : undefined },
+   subagents: {
+      getProvider(name) { return name === 'spawn' ? { continuable: true } : undefined },
       list() { return ['spawn'] },
-      async startContinuable() { throw new Error('no spawn in this harness') },
-      async listChildren() { return [] },
-      async listDescendants() { return [] },
-      async followup(_parent, childId, content) { deliveries.push({ childId, content }); return 'message-1' },
+      async startActivation() { throw new Error('no spawn in this harness') },
+      manager: {
+        async deliverPrompt(childId, content) { deliveries.push({ childId, content }); return 'message-1' },
+        resident: new Map(),
+        async dispose() {},
+      },
       interrupt(id, reason) { interruptions.push({ id, reason }) },
-      async drainContinuableChildren() {},
-    },
+   },
     systemPrompt: { section() {} },
     logger: { debug() {}, info() {}, warn() {} },
   }

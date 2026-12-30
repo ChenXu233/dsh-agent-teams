@@ -13,7 +13,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { registerAgentTeamsTools } from '../lib/tools.js'
-import { readArchivedTeam, readTeam, readUnreadMailbox } from '../lib/state.js'
+import { readArchivedTeam, readTeam, readTeamSync, readUnreadMailbox } from '../lib/state.js'
+import { SUBAGENT_DESCRIPTOR_VERSION } from '@deepseek-ai/dsh-subagent'
 
 const workspace = await mkdtemp(join(tmpdir(), 'dsh-agent-teams-stress-'))
 const stateRoot = join(workspace, '.agent-teams')
@@ -39,6 +40,9 @@ function session(parentSession) {
   return {
     header: { cwd: workspace, parentSession, seedLength: 0 },
     events: [],
+    // Child-owned history: the member descriptor lives here, never in the
+    // parent-inherited seed prefix that ownEvents() must exclude.
+    ownEvents() { return this.events.slice(this.header.seedLength ?? 0) },
     append() {},
     requestHeader() {
       return { config: { provider: 'stress', model: 'stress-model', reasoningEffort: 'high' } }
@@ -71,6 +75,43 @@ function mountRuntime() {
   const liveAgents = new Map()
   const captain = makeAgent('stress-captain')
   liveAgents.set(captain.id, captain)
+
+  /**
+   * Compose one child's scoped context like the harness does, so the plugin's
+   * continuable setup can install its per-child listeners against a
+   * dispatchable registry.
+   */
+  function childContext(child) {
+    const registry = new Map()
+    return {
+      agent: child,
+      effect(setup) { return setup() },
+      on(name, listener) {
+        const current = registry.get(name) ?? []
+        current.push(listener)
+        registry.set(name, current)
+        return () => registry.set(name, current.filter(candidate => candidate !== listener))
+      },
+      logger: { debug() {}, warn() {} },
+      tools: { restrict: () => () => undefined },
+      systemPrompt: { section: () => () => undefined, getSectionOrder: () => 0 },
+    }
+  }
+
+  /** Build the continuable descriptor the member setup reads from ownEvents(). */
+  function descriptorEvent(label, agentProvider, agentModel) {
+    return {
+      type: 'subagent/descriptor',
+      data: {
+        version: SUBAGENT_DESCRIPTOR_VERSION,
+        mode: 'continuable',
+        provider: 'spawn',
+        label,
+        agentProvider,
+        agentModel,
+      },
+    }
+  }
 
   const publishStatus = (subject, status) => {
     subject.status = status
@@ -120,9 +161,20 @@ function mountRuntime() {
         const child = makeAgent(id, captain.id)
         child.status = 'running'
         liveAgents.set(id, child)
+        // Fresh managed activations seed the continuable descriptor into the
+        // child-owned session history; the member setup reads it there.
+        child.session.events.push(descriptorEvent(
+          spec.label,
+          spec.agentOptions?.provider ?? 'stress',
+          spec.agentOptions?.model ?? 'stress-model',
+        ))
+        child.ctx = childContext(child)
         children.push({ id, label: spec.label, mode: 'continuable' })
         residencies.set(id, { childId: id, ancestors: [captain.id] })
         deliveries.push({ childId: id, content: spec.prompt })
+        // 0.3 installs the member setup from serial agent/created, dispatched
+        // globally because the plugin context is a sibling of the new Agent.
+        for (const listener of listeners.get('agent/created') ?? []) listener({ agent: child, source: 'startup' })
         return { childId: id, result: Promise.resolve() }
       },
       async listChildren(parentId) {
@@ -147,9 +199,17 @@ function mountRuntime() {
           }
           let child = liveAgents.get(childId)
           if (child === undefined) {
-            // Harness cold-resumes a continuable child on a waking delivery.
+            // Harness cold-resumes a continuable child on a waking delivery,
+            // restoring its persisted descriptor; the member setup re-runs
+            // through the global agent/created dispatch.
             child = makeAgent(childId, captain.id)
+            child.ctx = childContext(child)
+            const member = readTeamSync(stateRoot, teamId)?.members.find(candidate => candidate.id === childId)
+            if (member !== undefined) {
+              child.session.events.push(descriptorEvent(`agent-teams:${teamId}:${member.name}`, member.provider, member.model))
+            }
             liveAgents.set(childId, child)
+            for (const listener of listeners.get('agent/created') ?? []) listener({ agent: child, source: 'startup' })
           }
           residencies.set(childId, { childId, ancestors: [captain.id] })
           child.status = 'running'

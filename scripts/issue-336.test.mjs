@@ -81,12 +81,17 @@ test('status reads and acknowledges only mail belonging to the authorized partic
     logger: { ...f.ctx.logger, debug() {} },
     on() { return () => {} },
     tools: { register: tool => tools.set(tool.name, tool) },
-    subagents: {
-      registerContinuableSetup() {}, list: () => ['spawn'],
-      getProvider: () => ({ prepareContinuable() {}, capabilities: { persona: true, toolFilter: true } }),
-      async listChildren() { return [] }, async listDescendants() { return [] },
-      async drainContinuableChildren() {}, async followup() {}, interrupt() {},
-    },
+   subagents: {
+      getProvider(name) { return name === 'spawn' ? { continuable: true } : undefined },
+      list: () => ['spawn'],
+      async startActivation() { throw new Error('no spawn in this harness') },
+      manager: {
+        async deliverPrompt() { return 'message-1' },
+        resident: new Map(),
+        async dispose() {},
+      },
+      interrupt() {},
+   },
   }
   const call = (name, agent, args = {}) => tools.get(`agent_teams_${name}`).execute(args, { agent, signal: new AbortController().signal })
   const roster = id => [{ id, name: 'worker', joinedAt: f.team.createdAt, status: 'idle' }]

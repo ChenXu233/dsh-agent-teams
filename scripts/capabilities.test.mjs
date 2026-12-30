@@ -93,9 +93,9 @@ test('stable tool presentation uses real scoped registry and prompt assembly', a
   let owned
   registerAgentTeamsTools({
     on: () => noop, effect: setup => setup(), logger: { warn: noop, debug: noop },
-    tools: { register: definition => definitions.push(definition) },
-    agents: { get: id => agents.find(agent => agent.id === id) },
-    subagents: { followup: async () => {}, registerContinuableSetup: () => noop },
+   tools: { register: definition => definitions.push(definition) },
+    agents: { get: id => agents.find(agent => agent.id === id), list: () => agents },
+    subagents: { manager: { async deliverPrompt() { return 'noop-stub' } } },
   }, { stateDir: '.agent-teams', memberProvider: 'spawn', memberMaxDepth: 1, maxMembers: 8, profiles: {} })
   const business = host.plugin({ inject: ['tools'], apply(ctx) {
     owned = ctx
@@ -162,7 +162,7 @@ test('stable tool presentation uses real scoped registry and prompt assembly', a
     })
     await t.test('the original tool allowlist can directly create and archive', async () => {
       const legacy = createAgent('legacy-captain')
-      host.emit('agent/session-start', { agent: legacy, source: 'startup' })
+      host.emit('agent/created', { agent: legacy, source: 'startup' })
       const restore = legacy.ctx.tools.restrict({ allow: [...TEAM_TOOL_NAMES] })
       try {
         assert.deepEqual((await names(legacy)).sort(), [...TEAM_TOOL_NAMES].sort())
@@ -203,7 +203,7 @@ test('stable tool presentation uses real scoped registry and prompt assembly', a
       const member = createAgent('child', a.id, [{ type: 'subagent/descriptor', data: {
         version: 3, mode: 'continuable', provider: 'spawn', label: 'agent-teams:saved:worker', agentProvider: 'fake', agentModel: 'fake',
       } }])
-      host.emit('agent/session-start', { agent: member, source: 'startup' })
+      host.emit('agent/created', { agent: member, source: 'startup' })
       pendingMembers.delete('child')
       assert.deepEqual((await names(member)).sort(), [...MEMBER_TOOL_NAMES].sort())
       assert.equal(renderPrompt(await assemble(member)), TEAM_MEMBER_PROMPT)
@@ -216,13 +216,13 @@ test('stable tool presentation uses real scoped registry and prompt assembly', a
       const child = createAgent('ordinary-child', a.id, [{ type: 'subagent/descriptor', data: {
         version: 3, mode: 'continuable', provider: 'spawn', label: 'agent-teams:saved:worker', agentProvider: 'fake', agentModel: 'fake',
       } }])
-      host.emit('agent/session-start', { agent: child, source: 'startup' })
+      host.emit('agent/created', { agent: child, source: 'startup' })
       assert.deepEqual(await names(child), captainNames)
     })
     await t.test('a retired member remains restricted to member operations on cold resume', async () => {
       await recordRetiredMemberIds(stateRoot, ['retired-child'])
       const child = createAgent('retired-child', a.id)
-      host.emit('agent/session-start', { agent: child, source: 'resume' })
+      host.emit('agent/created', { agent: child, source: 'resume' })
       assert.deepEqual((await names(child)).sort(), [...MEMBER_TOOL_NAMES].sort())
     })
     await t.test('supported PTC presentation modes keep the operation SDK stable after status', async () => {
@@ -273,7 +273,7 @@ test('stable tool presentation uses real scoped registry and prompt assembly', a
     })
     await t.test('a cold captain loads its durable role before its first request', async () => {
       const cold = createAgent(a.id)
-      host.emit('agent/session-start', { agent: cold, source: 'resume' })
+      host.emit('agent/created', { agent: cold, source: 'resume' })
       assert.equal((await names(cold)).length, 15)
       assert.equal(await header(cold), initialHeader)
       // This new Agent has no historical tool calls. Persisted work is

@@ -100,9 +100,9 @@ async function mount() {
     effect: setup => setup(),
     logger: { warn: noop, debug: noop },
     tools: { register: definition => definitions.push(definition) },
-    agents: { get: id => agents.find(agent => agent.id === id) },
-    llm: { async resolveCallConfig(config) { return config }, async listModels() { return [] } },
-    subagents: { followup: async () => {}, registerContinuableSetup: () => noop },
+   llm: { async resolveCallConfig(config) { return config }, async listModels() { return [] } },
+    agents: { get: id => agents.find(agent => agent.id === id), list: () => agents },
+    subagents: { manager: { async deliverPrompt() { return 'noop-stub' } } },
   }, { stateDir: '.agent-teams', memberProvider: 'spawn', memberMaxDepth: 1, maxMembers: 8, profiles: PROFILES })
   let owned
   const business = host.plugin({
