@@ -42,7 +42,7 @@
 
 ## 版本更新
 
-[v0.3.1](./release-notes/v0.3.1.md) 是 npm `latest` 上的正式版本；这一版彻底移除 0.3 之前的兼容边界，插件继续运行在 DeepSeek Harness 0.3 上。安装下限是 `0.3.0-rc.1`（[compatibility.json](./compatibility.json)），低于它的宿主会被安装器拒绝。0.3 下限本身由 [v0.3.0](./release-notes/v0.3.0.md) 引入；v0.2.6 并没有带上 0.3 的声明。本版改动见 [release notes](./release-notes/v0.3.1.md)。
+[v0.3.2](./release-notes/v0.3.2.md) 是 npm `latest` 上的正式版本；这一版把成员上下文预算移出模型工具面，并把 PTC 初始提示词负载压缩约 29%。安装下限是 `0.3.0-rc.1`（[compatibility.json](./compatibility.json)），低于它的宿主会被安装器拒绝。0.3 下限本身由 [v0.3.0](./release-notes/v0.3.0.md) 引入；v0.2.6 并没有带上 0.3 的声明。本版改动见 [release notes](./release-notes/v0.3.2.md)。
 
 ## 为什么需要 AgentTeams？
 
@@ -60,12 +60,12 @@
 
 ## 安装与版本选择
 
-**支持组合：DeepSeek Harness `>=0.3.0-rc.1` + AgentTeams [v0.3.1](./release-notes/v0.3.1.md)。插件只声明一个下限，别的一概不列。**
+**支持组合：DeepSeek Harness `>=0.3.0-rc.1` + AgentTeams [v0.3.2](./release-notes/v0.3.2.md)。插件只声明一个下限，别的一概不列。**
 
 | 使用场景 | DeepSeek Harness | AgentTeams 插件 |
 | --- | --- | --- |
 | 下限（最老的受支持宿主） | `0.3.0-rc.1` | [v0.3.0](./release-notes/v0.3.0.md) |
-| 此后任何 RC / 预发布 / 正式版 | `>=0.3.0-rc.1` | [v0.3.1](./release-notes/v0.3.1.md) |
+| 此后任何 RC / 预发布 / 正式版 | `>=0.3.0-rc.1` | [v0.3.2](./release-notes/v0.3.2.md) |
 
 这里没有需要同步的已测列表。宿主在读取 peer 之前先看 `engines.dsh` 这一个下限，所以更新的宿主可以直接安装；CI 只跑下限，比下限新的宿主按兼容处理。低于下限的宿主的会被安装器拒绝。
 
@@ -77,7 +77,7 @@
 @chenxu233/dsh-agent-teams
 ```
 
-不带版本号的包名会安装 npm `latest`；需要锁定插件版本时可追加 `@0.3.1`。安装完成后点击「立即启用」；宿主提示需要重启时，重启桌面应用。发布版请使用上面的包名，npm 或 GitHub 网页链接与 npm 包名不是同一种安装来源。从 Git 安装时，请选用包含下方所述已验证构建产物的提交。
+不带版本号的包名会安装 npm `latest`；需要锁定插件版本时可追加 `@0.3.2`。安装完成后点击「立即启用」；宿主提示需要重启时，重启桌面应用。发布版请使用上面的包名，npm 或 GitHub 网页链接与 npm 包名不是同一种安装来源。从 Git 安装时，请选用包含下方所述已验证构建产物的提交。
 
 桌面端自带 Harness 内核与包管理器，升级全局 CLI 不会升级桌面端；普通独立 CLI 不能管理桌面 profile，桌面端自带的 CLI carrier 在此版本可以管理。判断标准只有一个：内嵌内核是否不低于下限 `0.3.0-rc.1`；等于或更高即可安装，不存在需要维护的分版本豁免。详见[兼容性下限](./docs/3-reference/compatibility.md)。
 
@@ -192,7 +192,7 @@ dsh plugin --profile web add github:NanmiCoder/dsh-agent-teams
 
 `memberCommandDeny` 是队长专属工具 `agent_teams_run_command` 的 deny 列表（默认 `["agent-teams"]`，即插件自己的激活面）。命令名**不带前导斜杠**：条目会先归一化（忽略首尾空白、任意个数的前导斜杠与大小写），所以 `compact`、`/Compact`、` /COMPACT ` 是同一个开关；每条条目还会拦下它整个 `<entry>-*` 族（`review` 会连 `/review-tools` 一起拒）。显式写 `[]` 等于**什么都不拒**——连同内置的 `agent-teams` 保护一起关掉——因为这个数组是字面替换而不是追加。条目里没有可用的命令名时插件**加载失败**，错误首句点明配置非法，而不是静默放行。活动面板的命令栏是人手路径，有意不查这份列表（操作者本人即授权方）。
 
-`memberContext` 为每个成员设置插件级的上下文预算：成员**空闲**且测得的上下文用量达到阈值时，插件自动对它压缩一次并记账。`maxTokens`（绝对值）与 `maxRatio`（成员模型 `contextWindow` 的比例，取不到窗口则不参与计算）至少给一个，同时给出时取更小；`cooldownMs`（默认 `60000`）与 `minTurnGap`（默认 `1`）防抖；`onLimit`（默认 `compact`）可选 `notify`（只记 info 日志，不压缩）或 `off`。**不配置整个 `memberContext` 时功能完全关闭**（不注册看门狗、不写任何新字段）；回到旧行为可删掉整个块，或保留阈值并把 `onLimit` 设为 `off`（块内仍需至少一个 `maxTokens`/`maxRatio`，否则挂载时报错）。成员级 `context_max_tokens`（profile 成员行、内联 `plan` 成员行、`agent_teams_add_member`、`agent_teams_edit_plan` 的 `update_member`，传 `null` 可清除；执行前计划审查面板的成员卡片也能直接编辑——输入框预填该成员的声明值，留空/清空保存即发送 `null` 清除回插件默认）与插件默认进入同一次解析，最终取更小者——它只会让该成员更早触发，不会放宽插件上限。成员正忙或有排队消息时不压缩，下一轮空闲再评；`agent_teams_status` 的成员可携带 `context { tokens, limit, ratio, compactions, measured_at }` 与 `context_live`，活动面板成员行显示当前用量/上限与已压缩次数。详见 [docs/3-reference/usage.md](./docs/3-reference/usage.md)。
+`memberContext` 为每个成员设置插件级的上下文预算：成员**空闲**且测得的上下文用量达到阈值时，插件自动对它压缩一次并记账。`maxTokens`（绝对值）与 `maxRatio`（成员模型 `contextWindow` 的比例，取不到窗口则不参与计算）至少给一个，同时给出时取更小；`cooldownMs`（默认 `60000`）与 `minTurnGap`（默认 `1`）防抖；`onLimit`（默认 `compact`）可选 `notify`（只记 info 日志，不压缩）或 `off`。**不配置整个 `memberContext` 时功能完全关闭**（不注册看门狗、不写任何新字段）；回到旧行为可删掉整个块，或保留阈值并把 `onLimit` 设为 `off`（块内仍需至少一个 `maxTokens`/`maxRatio`，否则挂载时报错）。成员级 `context_max_tokens` 是部署方配置，不进入模型工具面：在 profile 成员行或执行前计划审查面板的成员卡片设置（输入框预填该成员的声明值，留空/清空保存即发送 `null` 清除回插件默认）；队长模型无法通过任何 `agent_teams_*` 工具改变它（与 #59 工具策略同一先例）。它与插件默认进入同一次解析，最终取更小者——它只会让该成员更早触发，不会放宽插件上限。成员正忙或有排队消息时不压缩，下一轮空闲再评；`agent_teams_status` 的成员可携带 `context { tokens, limit, ratio, compactions, measured_at }` 与 `context_live`，活动面板成员行显示当前用量/上限与已压缩次数。详见 [docs/3-reference/usage.md](./docs/3-reference/usage.md)。
 
 普通调研、仓库审计可用 `agent_teams_create({name, description, approval:"required", plan:{members:[{name:"researcher"}], tasks:[{id:"audit", subject:"审计现有实现", assignee:"researcher"}]}})` 一次创建完整草案。任务的 `dependencies` 引用同一批中的 `id`，支持前向引用并校验环；结果返回实际任务 ID。`kind=review` 专用于对既有 implementation/repair 任务的质量复审，普通仓库审计使用默认的 `kind=work`。
 

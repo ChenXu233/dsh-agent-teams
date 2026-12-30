@@ -443,11 +443,12 @@ test('a throwing record() is contained and only logged', async () => {
 // member card body renders during SSR.
 // ===========================================================================
 
-test('02j-a. captain prompt names the budget knob with exact wording and no plan tag', async () => {
+test('02j-a. captain prompt names the owner-owned budget knob and keeps it off the model surface', async () => {
   const text = usageSectionText('agent_teams_create, agent_teams_status')
   assert.match(text, /A member may also carry its own context budget/)
-  assert.match(text, /context_max_tokens on a plan member row, agent_teams_add_member, or a staged edit_plan update_member/)
-  assert.match(text, /null to clear back to the plugin default/)
+  assert.match(text, /which the deployment owner sets on a profile member row or in the Web plan editor/)
+  assert.doesNotMatch(text, /context_max_tokens/, 'the budget parameter stays off the model surface')
+  assert.doesNotMatch(text, /null to clear back to the plugin default/, 'the model-surface clearing phrase is gone')
   assert.match(text, /resolve to the smaller one — it can only tighten, never loosen/)
   assert.match(text, /when the deployment configures no memberContext default, the member-level value alone applies/)
   assert.ok(!text.includes('(plan 02)'), 'usageSectionText must not leak the private plan tag')

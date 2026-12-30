@@ -72,7 +72,8 @@ export interface Config {
     toolPolicies?: Record<string, MemberToolPolicy>;
     /**
      * Plugin-level per-member context budget. A member's own
-     * `context_max_tokens` (profile row, `agent_teams_add_member`, plan member,
+     * The owner sets a member budget on a profile member row or through the Web
+     * plan editor; the model surface never submits one (deployment knowledge).
      * or `edit_plan` update) beats this default; when both a ratio and an
      * absolute value resolve, the smaller budget wins. When the whole object is
      * absent nothing is registered: no watchdog, no fields, no behavior change.
