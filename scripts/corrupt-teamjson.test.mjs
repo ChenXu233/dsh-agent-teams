@@ -104,11 +104,11 @@ test('A2: valid team.json keeps mailbox admission working on the same hook path'
 test('B1: corrupt team.json rejects delegated spawn with an actionable error, not a raw SyntaxError', async t => {
   const { root } = await workspaceWith(CORRUPT_JSON)
   t.after(() => rm(root, { recursive: true, force: true }))
-  const runtime = { start: async () => ({ childId: 'child' }), startContinuable: async () => ({ childId: 'child' }) }
+  const runtime = { async startActivation(spec) { return { childId: 'child', result: Promise.resolve() } } }
   const ctx = { subagents: runtime, agents: { get: () => undefined }, effect: f => f() }
   installMemberDelegationGuard(ctx, STATE_DIR, 1)
   await assert.rejects(
-    runtime.start('child', { parent: { id: MEMBER_ID, session: memberSession(root) } }),
+    runtime.startActivation({ parent: { id: MEMBER_ID, session: memberSession(root) }, provider: 'spawn', label: 'probe', prompt: '' }),
     error => !(error instanceof SyntaxError)
       && /delegation guard could not read the team state/.test(error.message)
       && error.message.includes('team.json'),
@@ -121,11 +121,11 @@ test('B2: valid team.json with a removed member still gets the intended guard re
     members: [{ id: MEMBER_ID, name: MEMBER_NAME, role: 'engineer', joinedAt: NOW, status: 'removed' }],
   }))
   t.after(() => rm(root, { recursive: true, force: true }))
-  const runtime = { start: async () => ({ childId: 'child' }), startContinuable: async () => ({ childId: 'child' }) }
+  const runtime = { async startActivation(spec) { return { childId: 'child', result: Promise.resolve() } } }
   const ctx = { subagents: runtime, agents: { get: () => undefined }, effect: f => f() }
   installMemberDelegationGuard(ctx, STATE_DIR, 1)
   await assert.rejects(
-    runtime.start('child', { parent: { id: MEMBER_ID, session: memberSession(root) } }),
+    runtime.startActivation({ parent: { id: MEMBER_ID, session: memberSession(root) }, provider: 'spawn', label: 'probe', prompt: '' }),
     /no longer admitting delegated work/,
   )
 })
@@ -133,13 +133,13 @@ test('B2: valid team.json with a removed member still gets the intended guard re
 test('B3: valid team.json still enforces the member delegation depth limit', async t => {
   const { root } = await workspaceWith(validTeam())
   t.after(() => rm(root, { recursive: true, force: true }))
-  const runtime = { start: async () => ({ childId: 'grandchild' }), startContinuable: async () => ({ childId: 'grandchild' }) }
+  const runtime = { async startActivation(spec) { return { childId: 'grandchild', result: Promise.resolve() } } }
   const memberAgent = { id: MEMBER_ID, session: memberSession(root) }
   const ctx = { subagents: runtime, agents: { get: id => (id === MEMBER_ID ? memberAgent : undefined) }, effect: f => f() }
   installMemberDelegationGuard(ctx, STATE_DIR, 1)
   const descendant = { id: 'descendant-1', session: { header: { cwd: root, parentSession: MEMBER_ID }, ownEvents: () => [] } }
   await assert.rejects(
-    runtime.start('grandchild', { parent: descendant }),
+    runtime.startActivation({ parent: descendant, provider: 'spawn', label: 'probe', prompt: '' }),
     /delegation limit \(1\) reached/,
   )
 })
@@ -152,11 +152,11 @@ test('B4: unreadable (EACCES) team.json rejects delegated spawn with the actiona
   const { root } = await workspaceWith(validTeam())
   t.after(() => rm(root, { recursive: true, force: true }))
   await chmod(join(root, STATE_DIR, TEAM_ID, 'team.json'), 0o000)
-  const runtime = { start: async () => ({ childId: 'child' }), startContinuable: async () => ({ childId: 'child' }) }
+  const runtime = { async startActivation(spec) { return { childId: 'child', result: Promise.resolve() } } }
   const ctx = { subagents: runtime, agents: { get: () => undefined }, effect: f => f() }
   installMemberDelegationGuard(ctx, STATE_DIR, 1)
   await assert.rejects(
-    runtime.start('child', { parent: { id: MEMBER_ID, session: memberSession(root) } }),
+    runtime.startActivation({ parent: { id: MEMBER_ID, session: memberSession(root) }, provider: 'spawn', label: 'probe', prompt: '' }),
     error => !(error instanceof SyntaxError)
       && /delegation guard could not read the team state/.test(error.message)
       && error.message.includes('unreadable')
@@ -168,11 +168,11 @@ test('B4: unreadable (EACCES) team.json rejects delegated spawn with the actiona
 test('B5: missing state directory (ENOENT guard branch) yields the intended member rejection, not a read error', async t => {
   const root = await mkdtemp(join(tmpdir(), 'corrupt-teamjson-empty-'))
   t.after(() => rm(root, { recursive: true, force: true }))
-  const runtime = { start: async () => ({ childId: 'child' }), startContinuable: async () => ({ childId: 'child' }) }
+  const runtime = { async startActivation(spec) { return { childId: 'child', result: Promise.resolve() } } }
   const ctx = { subagents: runtime, agents: { get: () => undefined }, effect: f => f() }
   installMemberDelegationGuard(ctx, STATE_DIR, 1)
   await assert.rejects(
-    runtime.start('child', { parent: { id: MEMBER_ID, session: memberSession(root) } }),
+    runtime.startActivation({ parent: { id: MEMBER_ID, session: memberSession(root) }, provider: 'spawn', label: 'probe', prompt: '' }),
     error => /no longer admitting delegated work/.test(error.message)
       && !/could not read the team state/.test(error.message),
     'ENOENT must map to undefined team state and the normal member rejection',

@@ -69,16 +69,13 @@ test('a deny-only policy unions the captain-only deny list', () => {
 })
 
 test('the legacy filter of a member without a policy is unchanged', () => {
-  const hostNames = new Set(['subagent_fork', 'send_message', 'skill', ...CAPTAIN_TOOL_NAMES])
   assert.deepEqual(resolveMemberToolFilter(undefined, { maxDepth: 0 }), memberToolFilter(0, undefined))
   assert.deepEqual(
-    memberToolFilter(0, undefined).deny,
+    memberToolFilter(0).deny,
     [...CAPTAIN_TOOL_NAMES, 'subagent', 'send_message'],
     'without a registry view the depth entries pass through verbatim',
   )
-  assert.deepEqual(memberToolFilter(0, hostNames).deny, [...CAPTAIN_TOOL_NAMES, 'send_message'])
-  assert.deepEqual(memberToolFilter(1, undefined).deny, [...CAPTAIN_TOOL_NAMES])
-  assert.deepEqual(resolveMemberToolFilter({ allow: ['read'] }, { maxDepth: 0, knownTools: hostNames }).deny, memberToolFilter(0, hostNames).deny)
+  assert.deepEqual(memberToolFilter(1).deny, [...CAPTAIN_TOOL_NAMES])
 })
 
 test('malformed policies fail before a member could ever be persisted', () => {
@@ -100,7 +97,7 @@ test('an unknown policy id is rejected with the configured ids', () => {
 
 test('the spawn retry relaxes only the built-in deny entries', async () => {
   const rejection = names => new Error(
-    `tools.restrict() names unknown global tool${names.length > 1 ? 's' : ''} ${names.map(name => `"${name}"`).join(', ')}; known global tools: x`,
+    `tools.restrict() names unknown inherited tool${names.length > 1 ? 's' : ''} ${names.map(name => `"${name}"`).join(', ')}; known inherited tools: x`,
   )
   assert.deepEqual(BUILTIN_DENY_TOOLS, [...CAPTAIN_TOOL_NAMES, 'subagent', 'send_message'])
 
@@ -120,22 +117,22 @@ test('the spawn retry relaxes only the built-in deny entries', async () => {
   // silently spawn under a different policy than the owner declared.
   await assert.rejects(
     startMemberWithLenientFilter(async () => { throw rejection(['web_search']) }, { deny: [...CAPTAIN_TOOL_NAMES, 'web_search'] }),
-    /unknown global tool/u,
+    /unknown inherited tool/u,
   )
   // Nothing is ever relaxed out of an allow list, so the required coordination
   // tools cannot disappear either.
   await assert.rejects(
     startMemberWithLenientFilter(async () => { throw rejection(['read']) }, { allow: ['read', ...MEMBER_TOOL_NAMES], deny: [...CAPTAIN_TOOL_NAMES] }),
-    /unknown global tool/u,
+    /unknown inherited tool/u,
   )
   await assert.rejects(
     startMemberWithLenientFilter(async () => { throw rejection(['agent_teams_status']) }, { allow: [...MEMBER_TOOL_NAMES], deny: [...CAPTAIN_TOOL_NAMES] }),
-    /unknown global tool/u,
+    /unknown inherited tool/u,
   )
   // An explicit empty relaxable set makes even the built-in entries strict.
   await assert.rejects(
     startMemberWithLenientFilter(async () => { throw rejection(['subagent']) }, { deny: [...CAPTAIN_TOOL_NAMES, 'subagent'] }, []),
-    /unknown global tool/u,
+    /unknown inherited tool/u,
   )
 })
 
@@ -166,7 +163,7 @@ test('an owner-declared deny name is never relaxable, even when it overlaps a bu
 
 test('a relaxed spawn never drops an owner-declared overlap name', async () => {
   const rejection = names => new Error(
-    `tools.restrict() names unknown global tool${names.length > 1 ? 's' : ''} ${names.map(name => `"${name}"`).join(', ')}; known global tools: x`,
+    `tools.restrict() names unknown inherited tool${names.length > 1 ? 's' : ''} ${names.map(name => `"${name}"`).join(', ')}; known inherited tools: x`,
   )
   const filter = resolveMemberToolFilter(normalizeToolPolicy('strict-send', { deny: ['send_message'] }), { maxDepth: 0 })
   // The host rejects only the owner-declared overlap name: the spawn must fail
@@ -177,7 +174,7 @@ test('a relaxed spawn never drops an owner-declared overlap name', async () => {
       filter,
       memberSpawnRelaxableDeny(normalizeToolPolicy('strict-send', { deny: ['send_message'] })),
     ),
-    /unknown global tool/u,
+    /unknown inherited tool/u,
   )
   // A rejection naming only an undeclared built-in entry is still recovered.
   const attempts = []
