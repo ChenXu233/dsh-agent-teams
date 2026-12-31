@@ -11,3 +11,4 @@ node_modules/
 .dsh-meow/
 .tmp/
 tmp/
+agent-teams-*-candidate.tgz

@@ -434,19 +434,46 @@ export function apply(ctx: Context, config: Config): void {
     // Activity panel data route: the browser floater polls this for team
     // snapshots (disk truth + live subagent activity). Mirrors the Claude
     // Code desktop watcher's server-side snapshot pattern.
+/**
+ * Resolve a workspace record's main directory across host shapes: 0.3
+ * carries `workspace.path`; 0.4 names `defaultEnvironmentId` and the
+ * registry's environments store answers `mainDirectory(id)` (sync). Returns
+ * undefined when neither shape can answer.
+ */
+function resolveMainDirectory(
+  environmentStore: { mainDirectory?: (id: unknown) => string } | undefined,
+  defaultEnvironmentId: unknown,
+): string | undefined {
+  if (typeof defaultEnvironmentId !== 'string' && defaultEnvironmentId !== undefined) {
+    // WorkspaceId is a branded string at runtime; accept anything the store accepts.
+  }
+  const mainDirectory = environmentStore?.mainDirectory
+  if (defaultEnvironmentId === undefined || typeof mainDirectory !== 'function') return undefined
+  try {
+    const dir = mainDirectory.call(environmentStore, defaultEnvironmentId)
+    return typeof dir === 'string' && dir !== '' ? dir : undefined
+  } catch {
+    return undefined
+  }
+}
     ctx.effect(() => webServer.register({
     kind: 'exact',
     path: '/plugins/dsh-agent-teams/state',
     handler: async (req, res) => {
       const url = new URL(req.url ?? '/', 'http://x')
       const captainSessionId = url.searchParams.get('session')?.trim() || undefined
-      const roots = workspaceRegistry.list().map((workspace) => ({
-        workspace: workspace.title,
-        // The panel audits the same current bytes as agent_teams_status, so it
-        // cannot advertise a passing gate over a changed revision (#161).
-        workspacePath: workspace.path,
-        stateRoot: join(workspace.path, resolved.stateDir),
-      }))
+      // 0.4 removed Workspace.path: each workspace names defaultEnvironmentId
+      // and the registry's environments store answers mainDirectory(id). 0.3
+      // workspaces still carry a path; both shapes resolve to one root.
+      const environmentStore = (workspaceRegistry as { environments?: { mainDirectory?: (id: unknown) => string } }).environments
+      const roots = workspaceRegistry.list().flatMap((workspace) => {
+        const record = workspace as { readonly title?: unknown; readonly path?: unknown; readonly defaultEnvironmentId?: unknown }
+        const title = typeof record.title === 'string' ? record.title : ''
+        const root = typeof record.path === 'string' && record.path !== ''
+          ? record.path
+          : resolveMainDirectory(environmentStore, record.defaultEnvironmentId)
+        return root === undefined ? [] : [{ workspace: title, workspacePath: root, stateRoot: join(root, resolved.stateDir) }]
+      })
       // ?archived=1 serves teams moved to archive/ (post-delete review).
       const snapshots = url.searchParams.get('archived') === '1'
         ? await collectArchivedTeamsActivity(ctx, roots, captainSessionId)
@@ -540,7 +567,14 @@ export function apply(ctx: Context, config: Config): void {
           send(400, { error: 'workspacePath and teamId are required' })
           return
         }
-        const workspace = workspaceRegistry.list().find((entry) => entry.path === workspacePath)
+        // Path matching must cover both shapes: 0.3 exposes workspace.path,
+        // 0.4 resolves the main directory through the environment store.
+        const environmentStore = (workspaceRegistry as { environments?: { mainDirectory?: (id: unknown) => string } }).environments
+        const workspace = workspaceRegistry.list().find((entry) => {
+          const record = entry as { readonly path?: unknown; readonly defaultEnvironmentId?: unknown }
+          if (typeof record.path === 'string') return record.path === workspacePath
+          return resolveMainDirectory(environmentStore, record.defaultEnvironmentId) === workspacePath
+        })
         if (workspace === undefined) {
           send(404, { error: 'workspace not found' })
           return
@@ -549,7 +583,15 @@ export function apply(ctx: Context, config: Config): void {
           send(400, { error: 'not a team id', code: 'invalid-team-id' })
           return
         }
-        const stateRoot = join(workspace.path, resolved.stateDir)
+        const record = workspace as unknown as { readonly path?: unknown; readonly defaultEnvironmentId?: unknown }
+        const workspaceRoot = typeof record.path === 'string'
+          ? record.path
+          : resolveMainDirectory(environmentStore, record.defaultEnvironmentId)
+        if (workspaceRoot === undefined) {
+          send(404, { error: 'workspace main directory is not resolvable' })
+          return
+        }
+        const stateRoot = join(workspaceRoot, resolved.stateDir)
         try {
           const archived = await readArchivedTeam(stateRoot, teamId)
           if (archived === undefined) {

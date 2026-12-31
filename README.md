@@ -42,7 +42,7 @@ The fork is built out of the DSH features that already exist instead of patching
 
 ## Releases
 
-[v0.3.2](./release-notes/v0.3.2.md) is the stable release on npm `latest`; it drops the pre-0.3 compatibility boundary entirely and keeps the plugin on DeepSeek Harness 0.3. The floor is `0.3.0-rc.1` ([compatibility.json](./compatibility.json)): a host below it is rejected by the installer. The 0.3 floor itself landed in [v0.3.0](./release-notes/v0.3.0.md); v0.2.6 never carried the 0.3 declaration. See the [release notes](./release-notes/v0.3.2.md) for what moved in this version.
+[v0.4.0](./release-notes/v0.4.0.md) is the stable release on npm `latest`; it raises the install floor to DeepSeek Harness 0.4.0-rc.2, moves the per-member context budget off the model tool surface, and ships a 29% smaller initial PTC prompt. See the [release notes](./release-notes/v0.4.0.md) for what moved in this version.
 
 ## Why AgentTeams?
 
@@ -61,12 +61,12 @@ The conversation card and activity panel use Harness's official locale service. 
 
 ## Install and choose versions
 
-**Supported pair: DeepSeek Harness `>=0.3.0-rc.1` + AgentTeams [v0.3.2](./release-notes/v0.3.2.md). The plugin declares one floor and nothing else.**
+**Supported pair: DeepSeek Harness `>=0.4.0-rc.2` + AgentTeams [v0.4.0](./release-notes/v0.4.0.md). The plugin declares one floor and nothing else.**
 
 | Use case | DeepSeek Harness | AgentTeams plugin |
 | --- | --- | --- |
-| The floor (oldest supported host) | `0.3.0-rc.1` | [v0.3.0](./release-notes/v0.3.0.md) |
-| Any later RC, prerelease or stable release | `>=0.3.0-rc.1` | [v0.3.2](./release-notes/v0.3.2.md) |
+| The floor (oldest supported host) | `0.4.0-rc.2` | [v0.3.0](./release-notes/v0.3.0.md) |
+| Any later RC, prerelease or stable release | `>=0.4.0-rc.2` | [v0.4.0](./release-notes/v0.4.0.md) |
 
 There is no enumerated tested list to keep in sync. `engines.dsh` carries the floor and the host reads it before peers, so newer hosts install directly; CI exercises the floor, and everything above it is assumed compatible. A host below the floor is rejected by the installer.
 
@@ -78,9 +78,9 @@ In the app sidebar, open **Plugins → Add plugin**. You can install directly fr
 @chenxu233/dsh-agent-teams
 ```
 
-The package name resolves npm `latest`. To pin a plugin version, append `@0.3.2`, or the tag from the table above. Install it, then choose **Enable now**. If the host asks for a restart, restart the desktop app. Use the package spec above for the published build; an npm or GitHub webpage URL is not the same install source. For Git installation, use a commit containing the verified build outputs described below.
+The package name resolves npm `latest`. To pin a plugin version, append `@0.4.0`, or the tag from the table above. Install it, then choose **Enable now**. If the host asks for a restart, restart the desktop app. Use the package spec above for the published build; an npm or GitHub webpage URL is not the same install source. For Git installation, use a commit containing the verified build outputs described below.
 
-The desktop app supplies its own Harness core and package manager. Upgrading the global CLI does not upgrade that core, and an ordinary standalone CLI cannot manage its desktop profile. The CLI carrier installed by the desktop app can manage that profile from `0.3.0-rc.1` on. Compare the embedded core with the floor `0.3.0-rc.1`: anything equal or newer installs, and no per-version exemption exists to maintain. See the [compatibility floor](./docs/3-reference/compatibility.md).
+The desktop app supplies its own Harness core and package manager. Upgrading the global CLI does not upgrade that core, and an ordinary standalone CLI cannot manage its desktop profile. The CLI carrier installed by the desktop app can manage that profile from `0.3.0-rc.1` on; the embedded core itself must be at or above the install floor. Compare the embedded core with the floor `0.4.0-rc.2`: anything equal or newer installs, and no per-version exemption exists to maintain. See the [compatibility floor](./docs/3-reference/compatibility.md).
 
 ### CLI / Web: 1. Install DeepSeek Harness
 
@@ -89,7 +89,7 @@ npm install --global @deepseek-ai/dsh
 dsh --version
 ```
 
-The command selects the host's npm `latest`; after upgrading, `dsh --version` only has to be at or above the floor `0.3.0-rc.1`. Alpha is opt-in: select an exact Alpha version from the table and lock all host dependencies as described in the [maintenance guide](./docs/2-how-to/release.md).
+The command selects the host's npm `latest`; after upgrading, `dsh --version` only has to be at or above the floor `0.4.0-rc.2`. Alpha is opt-in: select an exact Alpha version from the table and lock all host dependencies as described in the [maintenance guide](./docs/2-how-to/release.md).
 
 ### CLI / Web: 2. Install the AgentTeams plugin
 

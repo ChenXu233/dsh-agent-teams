@@ -25,11 +25,11 @@ const withoutEngines = pkg => ({ ...pkg, engines: { node: pkg.engines.node } })
 
 test('the declared floor and every later host pass the official install check; older hosts do not', () => {
   const pkg = readPackage()
-  for (const version of [...validatePolicy(policy), '0.3.0-rc.2', '0.3.0', '0.3.1-alpha.1', '1.0.0-rc.1']) {
+  for (const version of [...validatePolicy(policy), '0.4.0-rc.3', '0.4.0', '0.4.1-alpha.1', '1.0.0-rc.1']) {
     assert.equal(evaluatePluginCompatibility(pkg, {}, version), undefined, `${version} must be installable`)
     assert.equal(evaluatePluginCompatibility(withoutEngines(pkg), {}, version), undefined, `${version} must pass a peer-reading installer`)
   }
-  for (const version of ['0.2.2-rc.2', '0.2.1-rc.4', '0.1.5-rc.3']) {
+  for (const version of ['0.3.1-alpha.1', '0.3.0', '0.2.2-rc.2', '0.2.1-rc.4', '0.1.5-rc.3']) {
     assert.deepEqual(evaluatePluginCompatibility(pkg, {}, version).requirements, { 'engines.dsh': hostRequirement() }, `${version} predates the declared floor`)
   }
 })
@@ -40,8 +40,8 @@ test('DSH peers stay * because npm checks ranges without prereleases', () => {
   for (const name of dshPeers(pkg)) assert.equal(pkg.peerDependencies[name], HOST_PEER_RANGE)
   // npm's peer validation is semver.satisfies(version, range, loose): a lower bound rejects newer hosts,
   // and npm accepts * without consulting semver. The official installer accepts both.
-  assert.equal(semver.satisfies('0.3.1-alpha.1', hostRequirement(), true), false)
-  assert.equal(semver.satisfies('0.3.1-alpha.1', hostRequirement(), { includePrerelease: true }), true)
+  assert.equal(semver.satisfies('0.4.1-alpha.1', hostRequirement(), true), false)
+  assert.equal(semver.satisfies('0.4.1-alpha.1', hostRequirement(), { includePrerelease: true }), true)
   for (const range of [hostRequirement(), '>=0.1.2-alpha.2 <0.3.0', '^0.2.2-rc.3', '0.2.1-rc.4']) {
     const ranged = structuredClone(pkg)
     ranged.peerDependencies['@deepseek-ai/dsh-agent'] = range
@@ -66,27 +66,27 @@ test('the policy is one floor: later hosts need no policy edit and retired pinni
   assert.deepEqual(validatePolicy(policy), [minimumHost()])
   assert.deepEqual(validatePackageCompatibility(original), [minimumHost()])
   // Raising the floor is the only way to drop support, and it moves engines.dsh with it.
-  const raised = { ...structuredClone(policy), minimumHost: '0.3.1' }
+  const raised = { ...structuredClone(policy), minimumHost: '0.5.0' }
   const raisedPkg = structuredClone(original)
   for (const name of Object.keys(raisedPkg.devDependencies)) {
-    if (name === '@deepseek-ai/dsh' || name.startsWith('@deepseek-ai/dsh-')) raisedPkg.devDependencies[name] = '0.3.1'
+    if (name === '@deepseek-ai/dsh' || name.startsWith('@deepseek-ai/dsh-')) raisedPkg.devDependencies[name] = '0.5.0'
   }
   const raisedWorkspace = structuredClone(workspacePolicy)
   for (const name of Object.keys(raisedWorkspace.overrides)) {
-    if (name.startsWith('@deepseek-ai/dsh')) raisedWorkspace.overrides[name] = '0.3.1'
+    if (name.startsWith('@deepseek-ai/dsh')) raisedWorkspace.overrides[name] = '0.5.0'
   }
-  assert.equal(hostRequirement(raised), '>=0.3.1')
+  assert.equal(hostRequirement(raised), '>=0.5.0')
   assert.throws(() => validatePackageCompatibility(raisedPkg, raised, raisedWorkspace), /engines\.dsh/)
   const generated = generateHostPeers(raisedPkg, raised, raisedWorkspace)
   assert.doesNotThrow(() => validatePackageCompatibility(generated, raised, raisedWorkspace))
-  assert.equal(generated.engines.dsh, '>=0.3.1')
+  assert.equal(generated.engines.dsh, '>=0.5.0')
   assert.deepEqual({ ...generated, engines: raisedPkg.engines }, raisedPkg, 'No peer, dependency baseline, scripts or other metadata changes')
   assert.deepEqual(generateHostPeers(generated, raised, raisedWorkspace), generated, 'Idempotent generation')
   // The floor IS the development baseline: a newer baseline without a matching floor is a
   // declaration gap (the plugin would install on hosts its baseline never exercised).
   const newerBaseline = structuredClone(original)
   for (const name of Object.keys(newerBaseline.devDependencies)) {
-    if (name === '@deepseek-ai/dsh' || name.startsWith('@deepseek-ai/dsh-')) newerBaseline.devDependencies[name] = '0.3.2'
+    if (name === '@deepseek-ai/dsh' || name.startsWith('@deepseek-ai/dsh-')) newerBaseline.devDependencies[name] = '0.4.1-alpha.1'
   }
   const newerWorkspace = structuredClone(workspacePolicy)
   for (const name of Object.keys(newerWorkspace.overrides)) {
@@ -132,13 +132,13 @@ test('host versions order like semver prereleases', () => {
 })
 
 // A source candidate above this fork's floor keeps the requirement unchanged.
-const sourcePolicy = { ...policy, sourceCandidates: [{ version: '0.3.1-alpha.1', repository: 'https://github.com/deepseek-ai/deepseek-harness', commit: '21638c56315ae6a2b552d6091945d3144c9af32e', evidence: 'docs/3-reference/compatibility.md' }] }
+const sourcePolicy = { ...policy, sourceCandidates: [{ version: '0.4.1-alpha.1', repository: 'https://github.com/deepseek-ai/deepseek-harness', commit: '21638c56315ae6a2b552d6091945d3144c9af32e', evidence: 'docs/3-reference/compatibility.md' }] }
 
 test('source candidates are covered by the requirement without becoming the floor', () => {
   const pkg = readPackage()
-  assert.ok(declaredHostVersions(sourcePolicy).includes('0.3.1-alpha.1'))
+  assert.ok(declaredHostVersions(sourcePolicy).includes('0.4.1-alpha.1'))
   assert.deepEqual(validatePackageCompatibility(pkg, sourcePolicy), [minimumHost()])
-  assert.equal(evaluatePluginCompatibility(pkg, {}, '0.3.1-alpha.1'), undefined)
+  assert.equal(evaluatePluginCompatibility(pkg, {}, '0.4.1-alpha.1'), undefined)
   // A candidate never moves the floor: the floor is declared, not derived from the candidate list.
   const olderCandidate = { ...sourcePolicy, sourceCandidates: [{ ...sourcePolicy.sourceCandidates[0], version: '0.2.0' }] }
   assert.equal(hostRequirement(olderCandidate), `>=${minimumHost()}`)
@@ -173,7 +173,7 @@ test('doctor runs through an installed bin symlink and reports success or failur
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const host = join(root, 'host')
   mkdirSync(host)
-  writeFileSync(join(host, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.3.1' }))
+  writeFileSync(join(host, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.5.0' }))
   const bin = join(root, 'dsh-agent-teams-doctor')
   symlinkSync(fileURLToPath(new URL('./doctor.mjs', import.meta.url)), bin, 'file')
   // Unix executes the installed shebang directly. Windows does not implement
@@ -220,7 +220,7 @@ test('doctor detects transitive cohort mixing even with an exact CLI version', t
   }
   pkg(root, '@deepseek-ai/dsh', minimumHost(), { '@deepseek-ai/dsh-agent': `^${minimumHost()}` })
   const dependency = join(root, 'node_modules/@deepseek-ai/dsh-agent')
-  pkg(dependency, '@deepseek-ai/dsh-agent', '0.3.1')
+  pkg(dependency, '@deepseek-ai/dsh-agent', '0.5.0')
   const mixed = inspectInstallation(root)
   assert.equal(mixed.ok, false)
   assert.equal(mixed.checkedPackages, 2)
@@ -231,7 +231,7 @@ test('doctor detects transitive cohort mixing even with an exact CLI version', t
   assert.match(inspectInstallation(root).problems.join(), new RegExp(`Unsupported host 0\\.2\\.0-rc\\.2; requires >=${hostRequirement().slice(2).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
   pkg(root, '@deepseek-ai/dsh', '0.2.1-dev.1')
   assert.match(inspectInstallation(root).problems.join(), /Unsupported host 0\.2\.1-dev\.1: unrecognized version format/, 'unparseable versions are not guessed')
-  pkg(root, '@deepseek-ai/dsh', '0.3.1-alpha.1')
+  pkg(root, '@deepseek-ai/dsh', '0.4.1-alpha.1')
   const later = inspectInstallation(root)
   assert.equal(later.ok, true, later.problems.join())
   assert.equal(later.validation.kind, 'newer-than-floor')

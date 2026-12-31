@@ -103,7 +103,9 @@ function unsupported(detail: string): never {
   throw new Error(`agent-teams: unsupported Harness subagent contract (${detail}); use an explicitly tested Harness version and a coherent dependency installation`)
 }
 
-declare module '@deepseek-ai/dsh-llm' {
+// 0.4 merged the source maps into the /types entry; declaring against the
+// root entry alongside it can make TypeScript silently drop one group.
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'agent-teams': { readonly kind: 'agent-teams' }
   }

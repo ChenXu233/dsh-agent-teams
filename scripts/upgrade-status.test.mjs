@@ -16,7 +16,7 @@ test('a published floor at the source floor has no declaration gap', () => {
 
 test('a host released after the plugin is accepted without a policy edit', () => {
   const input = fixture()
-  input.hostTags = { latest: '0.3.1', next: '0.3.1' }
+  input.hostTags = { latest: '0.5.0', next: '0.5.0' }
   const result = inspectUpgradeStatus(input)
   assert.equal(result.needsAttention, false, 'the floor is open-ended; newer hosts need no declaration change')
   assert.deepEqual(result.blockedChannels, [])
@@ -34,12 +34,12 @@ test('a channel older than the floor is reported as blocking users', () => {
 
 test('a published floor above the source floor hides hosts users could otherwise use', () => {
   const input = fixture()
-  input.hostTags = { latest: '0.3.1', next: '0.3.1' }
-  input.pluginManifest.engines.dsh = '>=0.3.1'
+  input.hostTags = { latest: '0.5.0', next: '0.5.0' }
+  input.pluginManifest.engines.dsh = '>=0.5.0'
   const result = inspectUpgradeStatus(input)
   assert.equal(result.needsAttention, true)
   assert.deepEqual(result.blockedChannels, [])
-  assert.deepEqual(result.declarationGap, { sourceFloor: minimumHost(), publishedFloor: '0.3.1' })
+  assert.deepEqual(result.declarationGap, { sourceFloor: minimumHost(), publishedFloor: '0.5.0' })
 })
 
 test('engines precedence, missing declarations and unfamiliar ranges cannot report a false all-clear', () => {

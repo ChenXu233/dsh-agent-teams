@@ -7,10 +7,10 @@
 `compatibility.json` 只声明一件事：`minimumHost`。
 
 ```json
-{ "schemaVersion": 2, "previewTag": "next", "minimumHost": "0.3.0-rc.1" }
+{ "schemaVersion": 2, "previewTag": "next", "minimumHost": "0.4.0-rc.2" }
 ```
 
-发布包里它被写成 `engines.dsh: ">=0.3.0-rc.1"`，所有 DSH peer 写 `*`（只用于列出由宿主提供的包名）。
+发布包里它被写成 `engines.dsh: ">=0.4.0-rc.2"`，所有 DSH peer 写 `*`（只用于列出由宿主提供的包名）。
 
 ## 为什么只声明下限
 

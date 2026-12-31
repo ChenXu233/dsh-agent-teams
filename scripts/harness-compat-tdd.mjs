@@ -265,7 +265,7 @@ await test('a member-label child without own team state installs admission only;
   // Admission and residency are lifecycle-level, but selection and failure
   // hooks belong to agent-teams members only.
   assert.equal(foreign.ctx.listeners.get('agent/request'), undefined, 'no member route selection')
-  assert.equal(foreign.ctx.listeners.get('agent/request-error'), undefined, 'no member fallback hook')
+  assert.equal(foreign.ctx.listeners.get('agent/request-finish'), undefined, 'no member fallback hook')
   assert.equal(foreign.ctx.listeners.get('session/event'), undefined, 'no member output-limit hook')
   assert.equal(foreign.modelSelection, undefined)
   ctx.dispose()
@@ -295,13 +295,13 @@ for (const fallbackActive of [false, true]) {
       : { provider: 'primary', model: 'model', reasoningEffort: 'high' })
     if (fallbackActive) {
       let delegated = 0
-      const handler = [...agent.ctx.listeners.get('agent/request-error')][0]
-      assert.equal(await handler({ agent, signal, failure: { code: 'AUTH' } }, async () => { delegated++ }), undefined)
+      const handler = [...agent.ctx.listeners.get('agent/request-finish')][0]
+      assert.equal(await handler({ agent, signal, attemptId: 'att', config: { provider: 'primary', model: 'model' }, reason: { kind: 'error', failure: { code: 'AUTH' } } }, async () => { delegated++ }), undefined)
       assert.equal(delegated, 1, 'an exhausted fallback delegates without failing the task')
     } else {
-      const handler = [...agent.ctx.listeners.get('agent/request-error')][0]
+      const handler = [...agent.ctx.listeners.get('agent/request-finish')][0]
       // Modern recovery closes the prepared step instead of retrying it.
-      assert.deepEqual(await handler({ agent, signal, failure: { code: 'AUTH' } }, async () => undefined), undefined)
+      assert.deepEqual(await handler({ agent, signal, attemptId: 'att', config: { provider: 'primary', model: 'model' }, reason: { kind: 'error', failure: { code: 'AUTH' } } }, async () => undefined), undefined)
       assert.deepEqual(agent.modelSelection, { provider: 'backup', model: 'backup-model' })
     }
   })

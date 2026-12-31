@@ -146,12 +146,28 @@ export function workspaceRootsOf(ctx: Context): readonly string[] {
   if (typeof get !== 'function') return []
   try {
     const registry = (get.call(ctx, 'workspaceRegistry') ?? get.call(ctx, 'workspace')) as
-      | { list?: () => readonly { readonly path?: string }[] }
+      | {
+          list?: () => readonly unknown[]
+          environments?: { mainDirectory?: (id: unknown) => string }
+        }
       | undefined
     if (registry?.list === undefined) return []
-    return registry.list()
-      .map((workspace) => workspace.path)
-      .filter((path): path is string => typeof path === 'string' && path !== '')
+    // 0.4 removed Workspace.path in favor of the environment model: each
+    // workspace names defaultEnvironmentId and the registry's environments
+    // store answers mainDirectory(id). 0.3 workspaces still carry a path.
+    return registry.list().flatMap((workspace) => {
+      const record = workspace as { readonly path?: unknown; readonly defaultEnvironmentId?: unknown }
+      if (typeof record.path === 'string' && record.path !== '') return [record.path]
+      const id = record.defaultEnvironmentId
+      const mainDirectory = registry.environments?.mainDirectory
+      if (id !== undefined && typeof mainDirectory === 'function') {
+        try {
+          const dir = mainDirectory.call(registry.environments, id)
+          if (typeof dir === 'string' && dir !== '') return [dir]
+        } catch { /* an unknown environment id contributes no root */ }
+      }
+      return []
+    })
   } catch {
     return []
   }

@@ -135,10 +135,15 @@ async function fixture(t, { captainStatus = 'idle', fallback, captainOffline = f
     retryState = projection.apply(retryState, { type, data })
   }
   const failure = { code: 'STREAM_CLOSED', message: 'SSE stream ended without [DONE]' }
-  const payload = (policy, code = failure.code, signal = new AbortController().signal) => ({
-    agent: child, turn: 1, step: 0, provider: 'fake', failure: { ...failure, code }, retryPolicy: policy, signal,
+  // 0.4 request-finish shape: the attempt's call config carries the route; only
+  // error/aborted reasons carry a failure.
+  const payload = (policy, code = failure.code, signal = new AbortController().signal, reasonKind = 'error') => ({
+    agent: child, turn: 1, step: 0, attemptId: 'att',
+    config: { provider: 'fake', model: 'primary' },
+    reason: { kind: reasonKind, failure: { ...failure, code } },
+    startTime: 0, endTime: 1, retryPolicy: policy, signal,
   })
-  const memberError = (value, next = async () => undefined) => listeners.get('agent/request-error')?.(value, next) ?? next()
+  const memberError = (value, next = async () => undefined) => listeners.get('agent/request-finish')?.(value, next) ?? next()
   const settleSilently = () => {
     // The real driver settles after emitting agent/error. Deliberately omit
     // agent/status so recovery cannot depend on that edge reaching the plugin.

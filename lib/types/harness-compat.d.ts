@@ -34,7 +34,7 @@ export declare function startMember(runtime: Context['subagents'], spec: MemberS
 }>;
 /** Guard the one creation API the plugin delegates through. */
 export declare function guardSubagentCreation(ctx: Context, check: (parent: Agent) => void): void;
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
     interface MessageSourceMap {
         'agent-teams': {
             readonly kind: 'agent-teams';

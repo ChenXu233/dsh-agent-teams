@@ -8,7 +8,9 @@ import { parseProfileInvocation, resolveProfileTaskPlanning, type TeamProfileCon
 export const AGENT_TEAMS_COMMAND = 'agent-teams'
 const PROFILE_COMMAND_PREFIX = `${AGENT_TEAMS_COMMAND}-`
 
-declare module '@deepseek-ai/dsh-llm' {
+// 0.4 merged the source maps into the /types entry; declaring against the
+// root entry alongside it can make TypeScript silently drop one group.
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'agent-teams-command': { readonly kind: 'agent-teams-command'; readonly goal?: string; readonly profile?: string }
   }

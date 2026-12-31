@@ -951,9 +951,14 @@ export function installMemberSelectionRuntime(
     const fallback = selection.fallback
     let switched = false
     const recoveryLifetime = new AbortController()
-    const disposeFallback = childCtx.on('agent/request-error', async (payload, next) => {
+    // 0.4 replaced agent/request-error with agent/request-finish, dispatched
+    // for EVERY finished attempt; only error/aborted reasons carry a failure
+    // and may drive the recovery, everything else must pass through.
+    const disposeFallback = childCtx.on('agent/request-finish', async (payload, next) => {
       if (payload.agent.id !== child.id) return next()
-      const transition = selectFallbackRoute(selectionRef.current, fallback, payload.failure.code, switched)
+      const reason = payload.reason
+      if (reason.kind !== 'error' && reason.kind !== 'aborted') return next()
+      const transition = selectFallbackRoute(selectionRef.current, fallback, reason.failure.code, switched)
       if (fallback === undefined || !transition.retry) return next()
       // The turn can survive plugin unload. Stop any queued recovery when
       // this child setup is disposed while waiting for the team lock.
@@ -962,7 +967,7 @@ export function installMemberSelectionRuntime(
       const committed = await commitFallbackRoute(stateRoot, teamId, memberName, child, fallback, signal, ctx, () => {
         switched = transition.switched
         selectionRef.current = transition.selection
-        ctx.logger.warn(`agent-teams: member ${child.id} switching to fallback ${fallback.provider}/${fallback.model} after ${payload.failure.code}`)
+        ctx.logger.warn(`agent-teams: member ${child.id} switching to fallback ${fallback.provider}/${fallback.model} after ${reason.failure.code}`)
         if (nativeModel === undefined) {
           // Legacy recovery rebuilds the request without rerunning assembly.
           selectionRef.assembled = transition.selection
@@ -986,7 +991,7 @@ export function installMemberSelectionRuntime(
           // Cancellation suppresses the host's agent/error event, so a rejected
           // continuation still needs to settle the observed attempt.
           const observed = observeFailedAttempt()
-          if (observed !== undefined) void recordFailure(payload.turn, payload.failure, observed)
+          if (observed !== undefined) void recordFailure(payload.turn, reason.failure, observed)
           throw error
         }
       })
